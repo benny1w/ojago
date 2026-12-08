@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Vendor dashboard</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="top"><a href="/" class="logo">← Store</a><b style="flex:1">Vendor dashboard</b><button class="btn ghost sm hidden" id="logout">Log out</button></header>
+<div class="wrap" id="app"></div>
+<script src="/app.js"></script>
+<script>
+let token = localStorage.getItem('vtoken'), vendor = null, products = [], orders = [], tab = 'products', editing = null, images = [], poll;
+const app = $('#app');
+
+function authView(mode = 'login') {
+  $('#logout').classList.add('hidden');
+  app.innerHTML = `<div class="box auth"><div class="tabs"><button class="${mode === 'login' ? 'on' : ''}" id="tl">Log in</button><button class="${mode === 'signup' ? 'on' : ''}" id="ts">Become a vendor</button></div>
+  ${mode === 'login' ? `<label>Email</label><input id="e" type="email"><label>Password</label><input id="p" type="password"><button class="btn block" id="go" style="margin-top:14px">Log in</button>` : `
+  <label>Shop name</label><input id="n"><label>Email</label><input id="e" type="email"><label>Password (min 6)</label><input id="p" type="password">
+  <div class="two"><div><label>Phone</label><input id="ph" type="tel"></div><div><label>WhatsApp (optional)</label><input id="wa" type="tel"></div></div>
+  <label>Pickup address (where riders collect orders)</label><input id="ad">
+  <div class="note">Buyers pay you directly, so we need your bank details.</div>
+  <label>Bank name</label><input id="bn"><div class="two"><div><label>Account number</label><input id="an"></div><div><label>Account name</label><input id="ac"></div></div>
+  <button class="btn block" id="go" style="margin-top:14px">Create vendor account</button>`}</div>`;
+  $('#tl').onclick = () => authView('login'); $('#ts').onclick = () => authView('signup');
+  $('#go').onclick = async () => {
+    try {
+      const d = mode === 'login'
+        ? await api('/api/vendor/login', { method: 'POST', body: { email: $('#e').value, password: $('#p').value } })
+        : await api('/api/vendor/signup', { method: 'POST', body: { name: $('#n').value, email: $('#e').value, password: $('#p').value, phone: $('#ph').value, whatsapp: $('#wa').value, address: $('#ad').value, bank: { bankName: $('#bn').value, accountNumber: $('#an').value, accountName: $('#ac').value } } });
+      token = d.token; localStorage.setItem('vtoken', token); boot();
+    } catch (e) { toast(e.message, true); }
+  };
+}
+
+async function boot() {
+  if (!token) return authView();
+  try { vendor = (await api('/api/vendor/me', { token })).vendor; } catch { token = null; localStorage.removeItem('vtoken'); return authView(); }
+  $('#logout').classList.remove('hidden');
+  await Promise.all([loadProducts(), loadOrders()]);
+  clearInterval(poll); poll = setInterval(async () => { if (tab === 'orders') { await loadOrders(); draw(); } }, 30000);
+  draw();
+}
+const loadProducts = async () => products = (await api('/api/vendor/products', { token })).products;
+const loadOrders = async () => orders = (await api('/api/vendor/orders', { token })).orders;
+$('#logout').onclick = () => { localStorage.removeItem('vtoken'); token = null; clearInterval(poll); authView(); };
+
+function draw() {
+  const pend = orders.filter(o => o.status === 'awaiting_payment' || o.status === 'paid').length;
+  app.innerHTML = `
+    ${!vendor.approved ? `<div class="note"><b>Pending approval.</b> You can add products now, but they appear on the store once an admin approves your shop.</div>` : ''}
+    <div class="tabs"><button data-t="products" class="${tab === 'products' ? 'on' : ''}">Products (${products.length})</button><button data-t="orders" class="${tab === 'orders' ? 'on' : ''}">Orders${pend ? ' • ' + pend : ''}</button><button data-t="profile" class="${tab === 'profile' ? 'on' : ''}">Shop & payout</button></div>
+    <div id="body"></div>`;
+  $$('.tabs button').forEach(b => b.onclick = async () => { tab = b.dataset.t; if (tab === 'orders') await loadOrders(); draw(); });
+  ({ products: drawProducts, orders: drawOrders, profile: drawProfile })[tab]();
+}
+
+function drawProducts() {
+  const p = editing || {};
+  $('#body').innerHTML = `
+    <div class="box"><h3 style="margin-top:0">${p.id ? 'Edit product' : 'Add a product'}</h3>
+      <label>Name</label><input id="pn" value="${esc(p.name || '')}">
+      <div class="two"><div><label>Price (₦)</label><input id="pp" type="number" min="1" value="${esc(p.price || '')}"></div><div><label>Stock (blank = unlimited)</label><input id="ps" type="number" min="0" value="${p.stock ?? ''}"></div></div>
+      <label>Category</label><input id="pc" list="cl" value="${esc(p.category || '')}" placeholder="e.g. Food, Fashion, Phones"><datalist id="cl">${[...new Set(products.map(x => x.category))].map(c => `<option value="${esc(c)}">`).join('')}</datalist>
+      <label>Description</label><textarea id="pd">${esc(p.description || '')}</textarea>
+      <label>Photos (up to 4)</label><input id="pf" type="file" accept="image/*" multiple><div class="thumbs" id="th"></div>
+      <div class="row" style="margin-top:12px;justify-content:flex-start"><button class="btn" id="save">${p.id ? 'Save changes' : 'Publish product'}</button>${p.id ? '<button class="btn ghost" id="cancel">Cancel</button>' : ''}</div></div>
+    ${products.length ? products.map(x => `<div class="box"><div class="line" style="border:0;padding:0">${x.images[0] ? `<img src="${esc(x.images[0])}" alt="">` : '<img alt="">'}<div class="g"><b>${esc(x.name)}</b> ${x.featured ? '<span class="badge">Featured</span>' : ''} ${x.active ? '' : '<span class="badge s-cancelled">Hidden</span>'}<div class="mut">${naira(x.price)} · ${esc(x.category)} · ${x.stock == null ? 'unlimited' : x.stock + ' in stock'}</div></div></div>
+      <div class="row" style="justify-content:flex-start;flex-wrap:wrap;margin-top:8px"><button class="btn ghost sm" data-e="${x.id}">Edit</button><button class="btn ghost sm" data-h="${x.id}">${x.active ? 'Hide' : 'Show'}</button><button class="btn ghost sm" data-l="${x.id}">Copy ad link</button><button class="btn red sm" data-d="${x.id}">Delete</button></div></div>`).join('') : '<div class="empty">No products yet — add your first one above.</div>'}`;
+  images = [...(p.images || [])]; drawThumbs();
+  $('#pf').onchange = async e => {
+    for (const f of [...e.target.files]) {
+      if (images.length >= 4) break;
+      try { const { url } = await api('/api/upload', { method: 'POST', token, body: { dataUrl: await compressImage(f) } }); images.push(url); drawThumbs(); }
+      catch (er) { toast(er.message, true); }
+    }
+    e.target.value = '';
+  };
+  $('#save').onclick = async () => {
+    const body = { name: $('#pn').value, price: $('#pp').value, stock: $('#ps').value, category: $('#pc').value, description: $('#pd').value, images, active: p.id ? p.active : true };
+    try { await api(p.id ? '/api/vendor/products/' + p.id : '/api/vendor/products', { method: p.id ? 'PUT' : 'POST', body, token }); editing = null; await loadProducts(); draw(); toast('Saved'); }
+    catch (e) { toast(e.message, true); }
+  };
+  if ($('#cancel')) $('#cancel').onclick = () => { editing = null; draw(); };
+  const by = id => products.find(x => x.id === id);
+  $$('[data-e]').forEach(b => b.onclick = () => { editing = by(b.dataset.e); draw(); scrollTo(0, 0); });
+  $$('[data-h]').forEach(b => b.onclick = async () => { const x = by(b.dataset.h); await api('/api/vendor/products/' + x.id, { method: 'PUT', token, body: { ...x, active: !x.active } }); await loadProducts(); draw(); });
+  $$('[data-l]').forEach(b => b.onclick = () => copyText(location.origin + '/p/' + b.dataset.l + '?src=facebook'));
+  $$('[data-d]').forEach(b => b.onclick = async () => { if (!confirm('Delete this product?')) return; await api('/api/vendor/products/' + b.dataset.d, { method: 'DELETE', token }); await loadProducts(); draw(); });
+}
+function drawThumbs() {
+  $('#th').innerHTML = images.map((u, i) => `<div><img src="${esc(u)}" alt=""><button data-i="${i}">×</button></div>`).join('');
+  $$('#th button').forEach(b => b.onclick = () => { images.splice(Number(b.dataset.i), 1); drawThumbs(); });
+}
+
+function drawOrders() {
+  $('#body').innerHTML = orders.length ? orders.map(o => `<div class="box">
+    <div class="row"><b>#${esc(o.code)}</b>${badge(o.status)}</div>
+    <div>${o.items.map(i => `${i.qty}× ${esc(i.name)}`).join(', ')}</div>
+    <div class="mut">Buyer: ${esc(o.buyer.name)} · <a href="${waLink(o.buyer.phone, `Hi ${o.buyer.name}, about your order ${o.code}`)}" target="_blank" rel="noopener">${esc(o.buyer.phone)}</a><br>${esc(o.buyer.address)}</div>
+    <div style="margin:6px 0"><b>Items: ${naira(o.subtotal)}</b> <span class="mut">(delivery ${naira(o.deliveryFee)} goes to the rider)</span></div>
+    <div class="row" style="justify-content:flex-start;flex-wrap:wrap">
+      ${o.status === 'awaiting_payment' ? `<button class="btn green sm" data-s="paid" data-id="${o.id}">I received payment</button>` : ''}
+      ${o.status === 'paid' ? `<button class="btn sm" data-s="ready" data-id="${o.id}">Ready for pickup</button>` : ''}
+      ${['awaiting_payment', 'paid'].includes(o.status) ? `<button class="btn red sm" data-s="cancelled" data-id="${o.id}">Cancel</button>` : ''}
+    </div></div>`).join('') : '<div class="empty">No orders yet. Share your product links in ads to get your first sale!</div>';
+  $$('[data-s]').forEach(b => b.onclick = async () => {
+    try { await api(`/api/vendor/orders/${b.dataset.id}/status`, { method: 'POST', token, body: { status: b.dataset.s } }); await Promise.all([loadOrders(), loadProducts()]); draw(); }
+    catch (e) { toast(e.message, true); }
+  });
+}
+
+function drawProfile() {
+  $('#body').innerHTML = `<div class="box"><h3 style="margin-top:0">${esc(vendor.name)}</h3>
+    <div class="mut">Status: ${vendor.suspended ? 'Suspended' : vendor.approved ? 'Approved ✅' : 'Pending approval'}</div>
+    <div class="mut" style="margin:6px 0">Your shop link:</div><input readonly value="${esc(location.origin)}/?src=shop" onclick="this.select()">
+    <div class="two"><div><label>Phone</label><input id="ph" value="${esc(vendor.phone)}"></div><div><label>WhatsApp</label><input id="wa" value="${esc(vendor.whatsapp)}"></div></div>
+    <label>Pickup address</label><input id="ad" value="${esc(vendor.address)}">
+    <label>Bank name</label><input id="bn" value="${esc(vendor.bank.bankName)}"><div class="two"><div><label>Account number</label><input id="an" value="${esc(vendor.bank.accountNumber)}"></div><div><label>Account name</label><input id="ac" value="${esc(vendor.bank.accountName)}"></div></div>
+    <button class="btn" id="sv" style="margin-top:12px">Save</button></div>`;
+  $('#sv').onclick = async () => {
+    try { vendor = (await api('/api/vendor/profile', { method: 'POST', token, body: { phone: $('#ph').value, whatsapp: $('#wa').value, address: $('#ad').value, bank: { bankName: $('#bn').value, accountNumber: $('#an').value, accountName: $('#ac').value } } })).vendor; toast('Saved'); }
+    catch (e) { toast(e.message, true); }
+  };
+}
+boot();
+</script>
+</body>
+</html>

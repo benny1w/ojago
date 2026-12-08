@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Admin</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="top"><a href="/" class="logo">← Store</a><b style="flex:1">Admin</b><button class="btn ghost sm hidden" id="logout">Log out</button></header>
+<div class="wrap" id="app"></div>
+<script src="/app.js"></script>
+<script>
+let token = localStorage.getItem('atoken'), tab = 'overview';
+const app = $('#app'), A = (u, o = {}) => api(u, { ...o, token });
+
+function loginView() {
+  $('#logout').classList.add('hidden');
+  app.innerHTML = `<div class="box auth"><h3 style="margin-top:0">Admin login</h3><label>Password</label><input id="p" type="password"><button class="btn block" id="go" style="margin-top:14px">Log in</button></div>`;
+  $('#go').onclick = async () => {
+    try { token = (await api('/api/admin/login', { method: 'POST', body: { password: $('#p').value } })).token; localStorage.setItem('atoken', token); boot(); }
+    catch (e) { toast(e.message, true); }
+  };
+}
+$('#logout').onclick = () => { localStorage.removeItem('atoken'); token = null; loginView(); };
+
+async function boot() {
+  if (!token) return loginView();
+  try { await A('/api/admin/overview'); } catch { token = null; localStorage.removeItem('atoken'); return loginView(); }
+  $('#logout').classList.remove('hidden');
+  show(tab);
+}
+async function show(t) {
+  tab = t;
+  app.innerHTML = `<div class="tabs">${['overview', 'vendors', 'products', 'orders', 'riders'].map(x => `<button data-t="${x}" class="${x === t ? 'on' : ''}">${x[0].toUpperCase() + x.slice(1)}</button>`).join('')}</div><div id="body"></div>`;
+  $$('.tabs button').forEach(b => b.onclick = () => show(b.dataset.t));
+  try { await ({ overview, vendors, products, orders, riders })[t](); } catch (e) { toast(e.message, true); }
+}
+
+async function overview() {
+  const { stats: s, sources } = await A('/api/admin/overview');
+  $('#body').innerHTML = `<div class="stats">
+    <div class="stat"><b>${s.vendors}</b>Vendors${s.pendingVendors ? ` (${s.pendingVendors} pending)` : ''}</div>
+    <div class="stat"><b>${s.products}</b>Products</div><div class="stat"><b>${s.orders}</b>Orders</div><div class="stat"><b>${s.delivered}</b>Delivered</div>
+    <div class="stat"><b>${naira(s.sales)}</b>Delivered sales</div><div class="stat"><b>${naira(s.deliveryFees)}</b>Delivery fees</div></div>
+    <div class="box"><h3 style="margin-top:0">Ad traffic by source</h3><p class="mut">Add <code>?src=facebook</code> (or tiktok, instagram, google…) to any link you advertise.</p>
+    <div class="scroll"><table><tr><th>Source</th><th>Visits</th><th>Orders</th><th>Conversion</th></tr>
+    ${Object.entries(sources).sort((a, b) => b[1].visits - a[1].visits).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v.visits}</td><td>${v.orders}</td><td>${v.visits ? (v.orders / v.visits * 100).toFixed(1) + '%' : '-'}</td></tr>`).join('') || '<tr><td colspan="4">No traffic yet</td></tr>'}</table></div></div>`;
+}
+
+async function vendors() {
+  const { vendors: list } = await A('/api/admin/vendors');
+  $('#body').innerHTML = list.length ? list.map(v => `<div class="box"><div class="row"><b>${esc(v.name)}</b><span class="badge ${v.suspended ? 's-cancelled' : v.approved ? 's-delivered' : 's-awaiting_payment'}">${v.suspended ? 'Suspended' : v.approved ? 'Approved' : 'Pending'}</span></div>
+    <div class="mut">${esc(v.email)} · ${esc(v.phone)} · ${v.productCount} products · ${v.orderCount} orders<br>${esc(v.address)}<br>${esc(v.bank.bankName)} ${esc(v.bank.accountNumber)} (${esc(v.bank.accountName)})</div>
+    <div class="row" style="justify-content:flex-start;margin-top:8px">
+      <button class="btn ${v.approved ? 'ghost' : 'green'} sm" data-a="${v.id}" data-v="${!v.approved}">${v.approved ? 'Unapprove' : 'Approve'}</button>
+      <button class="btn ${v.suspended ? 'ghost' : 'red'} sm" data-s="${v.id}" data-v="${!v.suspended}">${v.suspended ? 'Unsuspend' : 'Suspend'}</button></div></div>`).join('') : '<div class="empty">No vendors yet.</div>';
+  $$('[data-a]').forEach(b => b.onclick = async () => { await A('/api/admin/vendors/' + b.dataset.a, { method: 'POST', body: { approved: b.dataset.v === 'true' } }); vendors(); });
+  $$('[data-s]').forEach(b => b.onclick = async () => { await A('/api/admin/vendors/' + b.dataset.s, { method: 'POST', body: { suspended: b.dataset.v === 'true' } }); vendors(); });
+}
+
+async function products() {
+  const { products: list } = await A('/api/admin/products');
+  $('#body').innerHTML = list.length ? `<div class="scroll"><table><tr><th></th><th>Product</th><th>Vendor</th><th>Price</th><th></th></tr>${list.map(p => `<tr>
+    <td>${p.images[0] ? `<img src="${esc(p.images[0])}" width="40" height="40" style="object-fit:cover;border-radius:6px" alt="">` : ''}</td><td>${esc(p.name)} ${p.active ? '' : '<span class="badge s-cancelled">Hidden</span>'}</td><td>${esc(p.vendorName)}</td><td>${naira(p.price)}</td>
+    <td style="white-space:nowrap"><button class="btn ${p.featured ? '' : 'ghost'} sm" data-f="${p.id}" data-v="${!p.featured}">${p.featured ? '★ Featured' : '☆ Feature'}</button> <button class="btn ghost sm" data-l="${p.id}">Ad link</button> <button class="btn ghost sm" data-h="${p.id}" data-v="${!p.active}">${p.active ? 'Hide' : 'Show'}</button></td></tr>`).join('')}</table></div>` : '<div class="empty">No products yet.</div>';
+  $$('[data-f]').forEach(b => b.onclick = async () => { await A('/api/admin/products/' + b.dataset.f, { method: 'POST', body: { featured: b.dataset.v === 'true' } }); products(); });
+  $$('[data-h]').forEach(b => b.onclick = async () => { await A('/api/admin/products/' + b.dataset.h, { method: 'POST', body: { active: b.dataset.v === 'true' } }); products(); });
+  $$('[data-l]').forEach(b => b.onclick = () => copyText(location.origin + '/p/' + b.dataset.l + '?src=facebook'));
+}
+
+async function orders() {
+  const [{ orders: list }, { riders: rs }] = await Promise.all([A('/api/admin/orders'), A('/api/admin/riders')]);
+  $('#body').innerHTML = list.length ? list.map(o => `<div class="box"><div class="row"><b>#${esc(o.code)} · ${esc(o.vendor.name)}</b>${badge(o.status)}</div>
+    <div>${o.items.map(i => `${i.qty}× ${esc(i.name)}`).join(', ')} — <b>${naira(o.subtotal)}</b> + ${naira(o.deliveryFee)} delivery</div>
+    <div class="mut">Pickup: ${esc(o.vendor.address)} (${esc(o.vendor.phone)})<br>Deliver to: ${esc(o.buyer.name)}, ${esc(o.buyer.phone)}, ${esc(o.buyer.address)}<br>Source: ${esc(o.src)}${o.rider ? ` · Rider: ${esc(o.rider.name)}` : ''}</div>
+    ${['paid', 'ready', 'assigned'].includes(o.status) ? `<div class="row" style="margin-top:8px"><select data-r="${o.id}"><option value="">Assign rider…</option>${rs.map(r => `<option value="${r.id}" ${o.riderId === r.id ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}</select></div>` : ''}</div>`).join('') : '<div class="empty">No orders yet.</div>';
+  $$('[data-r]').forEach(s => s.onchange = async () => { if (!s.value) return; try { await A(`/api/admin/orders/${s.dataset.r}/assign`, { method: 'POST', body: { riderId: s.value } }); toast('Rider assigned'); orders(); } catch (e) { toast(e.message, true); } });
+}
+
+async function riders() {
+  const { riders: rs } = await A('/api/admin/riders');
+  $('#body').innerHTML = `<div class="box"><h3 style="margin-top:0">Add rider</h3><div class="two"><div><label>Name</label><input id="rn"></div><div><label>Phone</label><input id="rp" type="tel"></div></div><button class="btn" id="ar" style="margin-top:10px">Add rider</button></div>
+    ${rs.map(r => `<div class="box"><div class="row"><b>${esc(r.name)}</b><span class="mut">${esc(r.phone)}</span></div>
+    <div class="row" style="justify-content:flex-start;margin-top:8px"><button class="btn ghost sm" data-c="${r.token}">Copy rider app link</button><button class="btn red sm" data-d="${r.id}">Remove</button></div></div>`).join('') || '<div class="empty">No riders yet. Add one, then send them their link.</div>'}`;
+  $('#ar').onclick = async () => { try { await A('/api/admin/riders', { method: 'POST', body: { name: $('#rn').value, phone: $('#rp').value } }); riders(); } catch (e) { toast(e.message, true); } };
+  $$('[data-c]').forEach(b => b.onclick = () => copyText(location.origin + '/rider?t=' + b.dataset.c));
+  $$('[data-d]').forEach(b => b.onclick = async () => { if (confirm('Remove this rider?')) { await A('/api/admin/riders/' + b.dataset.d, { method: 'DELETE' }); riders(); } });
+}
+boot();
+</script>
+</body>
+</html>

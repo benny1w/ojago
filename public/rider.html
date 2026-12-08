@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Rider</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="top"><b class="logo">Rider</b><span id="who" class="mut" style="flex:1"></span><button class="btn ghost sm" id="rf">Refresh</button></header>
+<div class="wrap" id="app"></div>
+<script src="/app.js"></script>
+<script>
+const t = new URLSearchParams(location.search).get('t');
+if (t) { localStorage.setItem('rtoken', t); history.replaceState({}, '', '/rider'); }
+const token = localStorage.getItem('rtoken');
+async function load() {
+  if (!token) return $('#app').innerHTML = '<div class="empty">Open the link your dispatcher sent you.</div>';
+  try {
+    const d = await api('/api/rider/orders', { token });
+    $('#who').textContent = d.rider.name;
+    const active = d.orders.filter(o => ['assigned', 'picked_up'].includes(o.status)), done = d.orders.filter(o => o.status === 'delivered');
+    const card = o => `<div class="box"><div class="row"><b>#${esc(o.code)}</b>${badge(o.status)}</div>
+      <div>${o.items.map(i => `${i.qty}× ${esc(i.name)}`).join(', ')}</div>
+      <p><b>Pickup:</b> ${esc(o.vendor.name)}, ${esc(o.vendor.address)}<br><a href="tel:${esc(o.vendor.phone)}">${esc(o.vendor.phone)}</a></p>
+      <p><b>Deliver to:</b> ${esc(o.buyer.name)}, ${esc(o.buyer.address)}<br><a href="tel:${esc(o.buyer.phone)}">${esc(o.buyer.phone)}</a></p>
+      <p class="mut">Collect delivery fee from buyer: <b>${naira(o.deliveryFee)}</b></p>
+      ${o.status === 'assigned' ? `<button class="btn block" data-s="picked_up" data-id="${o.id}">Picked up from vendor</button>` : ''}
+      ${o.status === 'picked_up' ? `<button class="btn green block" data-s="delivered" data-id="${o.id}">Delivered ✔</button>` : ''}</div>`;
+    $('#app').innerHTML = (active.length ? active.map(card).join('') : '<div class="empty">No active deliveries.</div>') + (done.length ? `<h3>Completed</h3>${done.slice(0, 10).map(card).join('')}` : '');
+    $$('[data-s]').forEach(b => b.onclick = async () => { try { await api(`/api/rider/orders/${b.dataset.id}/status`, { method: 'POST', token, body: { status: b.dataset.s } }); load(); } catch (e) { toast(e.message, true); } });
+  } catch (e) { $('#app').innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+}
+$('#rf').onclick = load; load(); setInterval(load, 30000);
+</script>
+</body>
+</html>

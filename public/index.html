@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<!--META-->
+<title>ShopHub</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="top">
+  <a href="/" class="logo" id="logo">ShopHub</a>
+  <input id="q" type="search" placeholder="Search products…">
+  <button class="btn ghost" id="trackBtn">Track</button>
+  <button class="btn" id="cartBtn">🛒 <span id="cartCount">0</span></button>
+</header>
+<section class="hero">
+  <h1>Shop from trusted local vendors</h1>
+  <p>Order, pay the vendor directly, and our riders deliver to your door.</p>
+  <a href="/vendor">Sell on our platform →</a>
+</section>
+<div id="cats" class="chips"></div>
+<main id="grid" class="grid"></main>
+<div id="modal" class="modal hidden"><div class="sheet" id="sheet"></div></div>
+<script src="/app.js"></script>
+<script>
+let CONFIG = { siteName: 'ShopHub', deliveryFee: 1500 }, PRODUCTS = [], cat = '', query = '';
+let cart = {};
+try { cart = JSON.parse(localStorage.getItem('cart') || '{}'); } catch {}
+const sp = new URLSearchParams(location.search);
+const srcParam = sp.get('src') || sp.get('utm_source');
+if (srcParam) sessionStorage.setItem('src', srcParam.slice(0, 40).toLowerCase());
+const SRC = () => sessionStorage.getItem('src') || 'direct';
+
+const saveCart = () => {
+  localStorage.setItem('cart', JSON.stringify(cart));
+  $('#cartCount').textContent = Object.values(cart).reduce((a, i) => a + i.qty, 0);
+};
+const openModal = html => { $('#sheet').innerHTML = `<button class="close" id="x">×</button>` + html; $('#modal').classList.remove('hidden'); $('#x').onclick = closeModal; };
+function closeModal() { $('#modal').classList.add('hidden'); if (location.pathname.startsWith('/p/')) history.pushState({}, '', '/'); }
+$('#modal').onclick = e => { if (e.target.id === 'modal') closeModal(); };
+
+async function loadProducts() {
+  const d = await api('/api/products?q=' + encodeURIComponent(query));
+  PRODUCTS = d.products;
+  const cats = [...new Set(PRODUCTS.map(p => p.category))];
+  $('#cats').innerHTML = `<button class="chip ${!cat ? 'on' : ''}" data-c="">All</button>` + cats.map(c => `<button class="chip ${cat === c ? 'on' : ''}" data-c="${esc(c)}">${esc(c)}</button>`).join('');
+  $$('.chip').forEach(b => b.onclick = () => { cat = b.dataset.c; render(); loadCats(); });
+  render();
+}
+function loadCats() { $$('.chip').forEach(b => b.classList.toggle('on', b.dataset.c === cat)); }
+function render() {
+  const list = PRODUCTS.filter(p => !cat || p.category === cat);
+  $('#grid').innerHTML = list.length ? list.map(p => `
+    <div class="card pcard" data-id="${esc(p.id)}">
+      <div class="pimg" style="${p.images[0] ? `background-image:url('${esc(p.images[0])}')` : ''}">${p.images[0] ? '' : '🛍️'}${p.featured ? '<span class="tag">Featured</span>' : ''}</div>
+      <div class="pbody"><div class="pname">${esc(p.name)}</div><div class="pprice">${naira(p.price)}</div><div class="pven">${esc(p.vendorName)}</div></div>
+    </div>`).join('') : '<div class="empty" style="grid-column:1/-1">No products yet. Check back soon!</div>';
+  $$('.pcard').forEach(c => c.onclick = () => openProduct(c.dataset.id, true));
+}
+
+async function openProduct(id, push) {
+  let p = PRODUCTS.find(p => p.id === id);
+  if (!p) { try { p = (await api('/api/products/' + id)).product; } catch { toast('Product not found', true); return; } }
+  if (push) history.pushState({}, '', '/p/' + id);
+  openModal(`
+    ${p.images.length ? `<div class="gal">${p.images.map(u => `<img src="${esc(u)}" alt="">`).join('')}</div>` : ''}
+    <h2>${esc(p.name)}</h2>
+    <div class="row"><span class="price">${naira(p.price)}</span><span class="mut">by ${esc(p.vendorName)}</span></div>
+    <p>${esc(p.description || 'No description.').replace(/\n/g, '<br>')}</p>
+    ${p.stock != null ? `<div class="mut">${p.stock} in stock</div>` : ''}
+    <button class="btn block" id="add" style="margin-top:12px">Add to cart</button>`);
+  $('#add').onclick = () => { addToCart(p); closeModal(); toast('Added to cart'); };
+}
+function addToCart(p) {
+  const c = cart[p.id] || (cart[p.id] = { id: p.id, name: p.name, price: p.price, image: p.images[0] || '', vendorId: p.vendorId, vendorName: p.vendorName, qty: 0 });
+  c.qty = Math.min(99, c.qty + 1); saveCart();
+}
+
+function openCart() {
+  const items = Object.values(cart);
+  if (!items.length) return openModal('<h2>Your cart</h2><div class="empty">Your cart is empty.</div>');
+  const vendors = new Set(items.map(i => i.vendorId)).size;
+  const sub = items.reduce((a, i) => a + i.price * i.qty, 0), fee = vendors * CONFIG.deliveryFee;
+  const b = JSON.parse(localStorage.getItem('buyer') || '{}');
+  openModal(`<h2>Your cart</h2>
+    ${items.map(i => `<div class="line">${i.image ? `<img src="${esc(i.image)}" alt="">` : '<img alt="">'}<div class="g"><div style="font-weight:600">${esc(i.name)}</div><div class="mut">${esc(i.vendorName)} · ${naira(i.price)}</div></div>
+      <div class="qty"><button data-d="-1" data-id="${esc(i.id)}">−</button><b>${i.qty}</b><button data-d="1" data-id="${esc(i.id)}">+</button></div></div>`).join('')}
+    <div class="row" style="margin-top:10px"><span>Items</span><b>${naira(sub)}</b></div>
+    <div class="row"><span>Delivery (${vendors} vendor${vendors > 1 ? 's' : ''})</span><b>${naira(fee)}</b></div>
+    <div class="note">You pay for the items <b>directly to each vendor</b> (bank transfer). The delivery fee is paid to the rider on delivery.</div>
+    <label>Your name</label><input id="bn" value="${esc(b.name || '')}">
+    <label>Phone (WhatsApp)</label><input id="bp" type="tel" value="${esc(b.phone || '')}">
+    <label>Delivery address</label><textarea id="ba">${esc(b.address || '')}</textarea>
+    <button class="btn block" id="place" style="margin-top:12px">Place order</button>`);
+  $$('.qty button').forEach(btn => btn.onclick = () => {
+    const c = cart[btn.dataset.id]; c.qty += Number(btn.dataset.d);
+    if (c.qty < 1) delete cart[btn.dataset.id]; saveCart(); openCart();
+  });
+  $('#place').onclick = async () => {
+    const buyer = { name: $('#bn').value, phone: $('#bp').value, address: $('#ba').value };
+    $('#place').disabled = true;
+    try {
+      const d = await api('/api/orders', { method: 'POST', body: { buyer, items: items.map(i => ({ productId: i.id, qty: i.qty })), src: SRC() } });
+      localStorage.setItem('buyer', JSON.stringify(buyer));
+      cart = {}; saveCart(); showConfirm(d.orders, buyer);
+    } catch (e) { toast(e.message, true); $('#place').disabled = false; }
+  };
+}
+function showConfirm(orders, buyer) {
+  openModal(`<h2>Order placed ✅</h2><p class="mut">Pay each vendor below, then send them proof of payment on WhatsApp. Save your tracking codes.</p>
+    ${orders.map(o => `<div class="box">
+      <div class="row"><b>${esc(o.vendor.name)}</b><span class="badge">Code: ${esc(o.code)}</span></div>
+      <div class="mut">${o.items.map(i => `${i.qty}× ${esc(i.name)}`).join(', ')}</div>
+      <div style="margin:8px 0"><b>Pay ${naira(o.subtotal)}</b> to:<br>${esc(o.vendor.bank.accountName)}<br>${esc(o.vendor.bank.bankName)} — <b>${esc(o.vendor.bank.accountNumber)}</b></div>
+      <div class="mut">Delivery fee ${naira(o.deliveryFee)} is paid to the rider.</div>
+      <a class="btn green block" style="margin-top:8px" target="_blank" rel="noopener" href="${waLink(o.vendor.whatsapp, `Hi ${o.vendor.name}, I just placed order ${o.code} (${naira(o.subtotal)}). Here is my payment proof.`)}">Send payment proof on WhatsApp</a>
+    </div>`).join('')}`);
+}
+function openTrack() {
+  openModal(`<h2>Track your order</h2><label>Order code</label><input id="tc" placeholder="e.g. A1B2C3" style="text-transform:uppercase">
+    <button class="btn block" id="tg" style="margin-top:10px">Track</button><div id="tr"></div>`);
+  const go = async () => {
+    try {
+      const { order: o } = await api('/api/track/' + encodeURIComponent($('#tc').value.trim()));
+      $('#tr').innerHTML = `<div class="box" style="margin-top:12px"><div class="row"><b>${esc(o.vendorName)}</b>${badge(o.status)}</div>
+        <div class="mut">${o.items.map(i => `${i.qty}× ${esc(i.name)}`).join(', ')}</div>
+        ${o.rider ? `<p>Rider: <b>${esc(o.rider.name)}</b> · <a href="tel:${esc(o.rider.phone)}">${esc(o.rider.phone)}</a></p>` : ''}
+        <div class="mut">${o.history.map(h => `${esc(STATUS[h.status] || h.status)} — ${new Date(h.at).toLocaleString()}`).join('<br>')}</div></div>`;
+    } catch (e) { $('#tr').innerHTML = `<p style="color:var(--bad)">${esc(e.message)}</p>`; }
+  };
+  $('#tg').onclick = go;
+}
+
+$('#cartBtn').onclick = openCart;
+$('#trackBtn').onclick = openTrack;
+let qt; $('#q').oninput = e => { clearTimeout(qt); qt = setTimeout(() => { query = e.target.value.trim(); loadProducts(); }, 250); };
+addEventListener('popstate', () => { if (location.pathname.startsWith('/p/')) openProduct(location.pathname.slice(3)); else $('#modal').classList.add('hidden'); });
+
+(async () => {
+  saveCart();
+  try { CONFIG = await api('/api/config'); $('#logo').textContent = CONFIG.siteName; if (!document.title || document.title === 'ShopHub') document.title = CONFIG.siteName; } catch {}
+  if (!sessionStorage.getItem('tracked')) { sessionStorage.setItem('tracked', '1'); api('/api/track', { method: 'POST', body: { src: SRC() } }).catch(() => {}); }
+  await loadProducts();
+  if (location.pathname.startsWith('/p/')) openProduct(location.pathname.slice(3));
+})();
+</script>
+</body>
+</html>
