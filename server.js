@@ -13,22 +13,101 @@ const AUTO_APPROVE = process.env.AUTO_APPROVE === '1';
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const UP_DIR = path.join(DATA_DIR, 'uploads');
 const PUB_DIR = path.join(__dirname, 'public');
-fs.mkdirSync(UP_DIR, { recursive: true });
 const DB_FILE = path.join(DATA_DIR, 'db.json');
+
+// Supabase storage (optional). Set SUPABASE_URL and SUPABASE_SERVICE_KEY to keep data
+// and photos in Supabase, so free hosts that wipe local files do not lose anything.
+// Without them, data is saved in local files under DATA_DIR as before.
+const SB_URL = (process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+const SB_KEY = (process.env.SUPABASE_SERVICE_KEY || '').trim();
+const USE_SB = !!(SB_URL && SB_KEY);
+const BUCKET = process.env.SUPABASE_BUCKET || 'uploads';
+if (!USE_SB) fs.mkdirSync(UP_DIR, { recursive: true });
+
+function sb(method, p, { body, headers } = {}) {
+  return fetch(SB_URL + p, {
+    method, body,
+    headers: { apikey: SB_KEY, ...(SB_KEY.startsWith('eyJ') ? { Authorization: 'Bearer ' + SB_KEY } : {}), ...headers },
+    signal: AbortSignal.timeout(20000)
+  });
+}
 
 // ---------- tiny JSON database ----------
 let db = { vendors: [], products: [], orders: [], riders: [], sessions: {}, visits: {} };
-try { db = Object.assign(db, JSON.parse(fs.readFileSync(DB_FILE, 'utf8'))); } catch {}
-let saveTimer = null;
-function save() {
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
+
+async function writeDb() {
+  const json = JSON.stringify(db);
+  if (!USE_SB) {
     const tmp = DB_FILE + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify(db));
+    fs.writeFileSync(tmp, json);
     fs.renameSync(tmp, DB_FILE);
-  }, 50);
+    return;
+  }
+  const r = await sb('POST', '/rest/v1/kv?on_conflict=key', {
+    headers: { 'Content-Type': 'application/json', Prefer: 'resolution=merge-duplicates,return=minimal' },
+    body: JSON.stringify([{ key: 'db', value: JSON.parse(json), updated_at: now() }])
+  });
+  if (!r.ok) throw new Error(`Supabase write failed (${r.status}) ${(await r.text()).slice(0, 200)}`);
 }
-process.on('SIGINT', () => { try { fs.writeFileSync(DB_FILE, JSON.stringify(db)); } catch {} process.exit(0); });
+
+async function loadDb() {
+  if (!USE_SB) {
+    try { Object.assign(db, JSON.parse(fs.readFileSync(DB_FILE, 'utf8'))); } catch {}
+    return;
+  }
+  // Never start with an empty database when Supabase cannot be read: the first save would overwrite real data.
+  const r = await sb('GET', '/rest/v1/kv?key=eq.db&select=value');
+  if (!r.ok) throw new Error(`Supabase read failed (${r.status}) ${(await r.text()).slice(0, 200)}. Check SUPABASE_URL, SUPABASE_SERVICE_KEY and that supabase.sql was run.`);
+  const rows = await r.json();
+  if (rows.length) Object.assign(db, rows[0].value);
+  else await writeDb();
+  const b = await sb('POST', '/storage/v1/bucket', { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: BUCKET, name: BUCKET, public: true }) });
+  if (!b.ok) {
+    const t = await b.text();
+    if (!/already exists|duplicate/i.test(t)) console.warn(`Could not create the "${BUCKET}" storage bucket (${b.status}). Create it in Supabase as a public bucket. ${t.slice(0, 160)}`);
+  }
+}
+
+let saveTimer = null, saving = false, dirty = false, inflight = Promise.resolve();
+function save() {
+  dirty = true;
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(flush, 50);
+}
+async function flush() {
+  clearTimeout(saveTimer);
+  if (saving) return;
+  saving = true;
+  while (dirty) {
+    dirty = false;
+    try { inflight = writeDb(); await inflight; }
+    catch (e) {
+      dirty = true; saving = false;
+      console.error('Save failed, retrying in 3s:', e.message);
+      saveTimer = setTimeout(flush, 3000);
+      return;
+    }
+  }
+  saving = false;
+}
+let closing = false;
+async function shutdown() {
+  if (closing) return;
+  closing = true;
+  try {
+    await Promise.race([(async () => { await inflight.catch(() => {}); await writeDb(); })(), new Promise(r => setTimeout(r, 8000))]);
+  } catch (e) { console.error('Final save failed:', e.message); }
+  process.exit(0);
+}
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);
+
+let lastDbPing = 0;
+function pingDb() {
+  if (!USE_SB || Date.now() - lastDbPing < 3600e3) return;
+  lastDbPing = Date.now();
+  sb('GET', '/rest/v1/kv?select=key&limit=1').catch(() => {});
+}
 
 // ---------- helpers ----------
 const uid = (n = 8) => crypto.randomBytes(n).toString('hex');
@@ -208,14 +287,21 @@ route('POST', '/api/vendor/profile', ({ auth, body }) => {
   return { vendor: vendorSelf(v) };
 }, 'vendor');
 
-route('POST', '/api/upload', ({ auth, body, ip }) => {
+route('POST', '/api/upload', async ({ auth, body, ip }) => {
   if (limited(ip, 'upload', 60, 600000)) fail(429, 'Too many uploads');
   const m = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)$/.exec(String(body.dataUrl || ''));
   if (!m) fail(400, 'Only PNG, JPEG or WebP images allowed');
   const buf = Buffer.from(m[2], 'base64');
   if (buf.length > 3 * 1024 * 1024) fail(413, 'Image too large (max 3MB)');
   const name = uid(10) + '.' + (m[1] === 'jpeg' ? 'jpg' : m[1]);
-  fs.writeFileSync(path.join(UP_DIR, name), buf);
+  if (USE_SB) {
+    let r;
+    try { r = await sb('POST', `/storage/v1/object/${BUCKET}/${name}`, { body: buf, headers: { 'Content-Type': 'image/' + m[1], 'cache-control': 'max-age=31536000' } }); }
+    catch (e) { console.error('Image upload error:', e.message); fail(502, 'Could not save the photo. Try again.'); }
+    if (!r.ok) { console.error('Image upload failed', r.status, (await r.text()).slice(0, 200)); fail(502, 'Could not save the photo. Try again.'); }
+  } else {
+    fs.writeFileSync(path.join(UP_DIR, name), buf);
+  }
   return { url: '/uploads/' + name };
 }, 'vendor');
 
@@ -385,10 +471,20 @@ const server = http.createServer(async (req, res) => {
       }
       fail(404, 'Not found');
     }
-    if (req.method !== 'GET') fail(405, 'Method not allowed');
+    if (req.method !== 'GET' && req.method !== 'HEAD') fail(405, 'Method not allowed');
+    if (pathname === '/health') {
+      pingDb();
+      res.writeHead(200, { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' });
+      return res.end('ok');
+    }
     if (pathname.startsWith('/uploads/')) {
-      const f = path.join(UP_DIR, path.basename(pathname));
-      return sendFile(res, f, 'public, max-age=604800, immutable');
+      const name = path.basename(pathname);
+      if (USE_SB) {
+        if (!/^[a-f0-9]+\.(jpg|png|webp)$/.test(name)) fail(404, 'Not found');
+        res.writeHead(302, { Location: `${SB_URL}/storage/v1/object/public/${BUCKET}/${name}`, 'Cache-Control': 'public, max-age=86400' });
+        return res.end();
+      }
+      return sendFile(res, path.join(UP_DIR, name), 'public, max-age=604800, immutable');
     }
     if (pathname.startsWith('/p/')) return sendProductPage(req, res, pathname.slice(3));
     if (PAGES[pathname]) return sendFile(res, path.join(PUB_DIR, PAGES[pathname]));
@@ -401,4 +497,9 @@ const server = http.createServer(async (req, res) => {
     if (!res.headersSent) sendJson(res, status, { error: status === 500 ? 'Server error' : e.message });
   }
 });
-server.listen(PORT, () => console.log(`${SITE_NAME} running on http://localhost:${PORT}  (admin password: ${ADMIN_PASSWORD === 'admin123' ? 'admin123 — CHANGE IT with ADMIN_PASSWORD' : 'set'})`));
+loadDb().then(() => {
+  server.listen(PORT, () => console.log(`${SITE_NAME} running on http://localhost:${PORT}  (data: ${USE_SB ? 'Supabase' : 'local files in ' + DATA_DIR}; admin password: ${ADMIN_PASSWORD === 'admin123' ? 'admin123 — CHANGE IT with ADMIN_PASSWORD' : 'set'})`));
+}).catch(e => {
+  console.error('Could not start:', e.message);
+  process.exit(1);
+});
