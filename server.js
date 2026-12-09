@@ -18,7 +18,13 @@ const DB_FILE = path.join(DATA_DIR, 'db.json');
 // Supabase storage (optional). Set SUPABASE_URL and SUPABASE_SERVICE_KEY to keep data
 // and photos in Supabase, so free hosts that wipe local files do not lose anything.
 // Without them, data is saved in local files under DATA_DIR as before.
-const SB_URL = (process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+// Keep only the site address, so a pasted .../rest/v1/ or trailing slash still works.
+const SB_URL = (() => {
+  const raw = (process.env.SUPABASE_URL || '').trim();
+  if (!raw) return '';
+  try { return new URL(/^https?:\/\//i.test(raw) ? raw : 'https://' + raw).origin; }
+  catch { return raw.replace(/\/+$/, ''); }
+})();
 const SB_KEY = (process.env.SUPABASE_SERVICE_KEY || '').trim();
 const USE_SB = !!(SB_URL && SB_KEY);
 const BUCKET = process.env.SUPABASE_BUCKET || 'uploads';
