@@ -33,7 +33,7 @@ function sb(method, p, { body, headers } = {}) {
 }
 
 // ---------- tiny JSON database ----------
-let db = { vendors: [], products: [], orders: [], riders: [], sessions: {}, visits: {} };
+let db = { vendors: [], products: [], orders: [], riders: [], sessions: {}, visits: {}, settings: {} };
 
 async function writeDb() {
   const json = JSON.stringify(db);
@@ -179,7 +179,10 @@ function route(method, pattern, handler, auth) {
 }
 
 // public
-route('GET', '/api/config', () => ({ siteName: SITE_NAME, deliveryFee: DELIVERY_FEE }));
+// The delivery fee can be changed in Admin > Settings. The DELIVERY_FEE variable is only the starting value.
+const getFee = () => (db.settings && Number.isInteger(db.settings.deliveryFee) ? db.settings.deliveryFee : DELIVERY_FEE);
+
+route('GET', '/api/config', () => ({ siteName: SITE_NAME, deliveryFee: getFee() }));
 
 route('GET', '/api/products', ({ query }) => {
   const q = (query.q || '').toLowerCase(), cat = query.cat || '', vendor = query.vendor || '';
@@ -224,12 +227,13 @@ route('POST', '/api/orders', ({ body, ip }) => {
   }
   const src = str(body.src, 40).toLowerCase() || 'direct';
   const created = [];
+  const fee = getFee();
   for (const [vendorId, lines] of Object.entries(byVendor)) {
     const subtotal = lines.reduce((a, l) => a + l.p.price * l.qty, 0);
     const o = {
       id: uid(6), code: crypto.randomBytes(3).toString('hex').toUpperCase(), vendorId, buyer,
       items: lines.map(l => ({ productId: l.p.id, name: l.p.name, price: l.p.price, qty: l.qty })),
-      subtotal, deliveryFee: DELIVERY_FEE, total: subtotal + DELIVERY_FEE,
+      subtotal, deliveryFee: fee, total: subtotal + fee,
       status: 'awaiting_payment', riderId: null, src, createdAt: now(), history: [{ status: 'awaiting_payment', at: now() }]
     };
     lines.forEach(l => { if (l.p.stock != null) l.p.stock -= l.qty; });
@@ -388,7 +392,15 @@ route('POST', '/api/admin/orders/:id/assign', ({ params, body }) => {
   o.riderId = r.id; if (o.status !== 'assigned') setStatus(o, 'assigned'); save();
   return { order: o };
 }, 'admin');
-route('GET', '/api/admin/riders', () => ({ riders: db.riders.filter(r => r.active !== false) }), 'admin');
+route('GET', '/api/admin/settings', () => ({ deliveryFee: getFee() }), 'admin');
+route('POST', '/api/admin/settings', ({ body }) => {
+  const fee = Number(body.deliveryFee);
+  if (body.deliveryFee === '' || body.deliveryFee == null || !Number.isInteger(fee) || fee < 0 || fee > 1000000) fail(400, 'Enter the delivery fee as a whole number of naira, from 0 to 1,000,000');
+  (db.settings ||= {}).deliveryFee = fee;
+  save();
+  return { deliveryFee: fee };
+}, 'admin');
+route('GET', '/api/admin/riders',() => ({ riders: db.riders.filter(r => r.active !== false) }), 'admin');
 route('POST', '/api/admin/riders', ({ body }) => {
   const name = str(body.name, 60), phone = str(body.phone, 20);
   if (!name || !phone) fail(400, 'Rider name and phone required');

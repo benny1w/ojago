@@ -32,9 +32,9 @@ async function boot() {
 }
 async function show(t) {
   tab = t;
-  app.innerHTML = `<div class="tabs">${['overview', 'vendors', 'products', 'orders', 'riders'].map(x => `<button data-t="${x}" class="${x === t ? 'on' : ''}">${x[0].toUpperCase() + x.slice(1)}</button>`).join('')}</div><div id="body"></div>`;
+  app.innerHTML = `<div class="tabs">${['overview', 'vendors', 'products', 'orders', 'riders', 'settings'].map(x => `<button data-t="${x}" class="${x === t ? 'on' : ''}">${x[0].toUpperCase() + x.slice(1)}</button>`).join('')}</div><div id="body"></div>`;
   $$('.tabs button').forEach(b => b.onclick = () => show(b.dataset.t));
-  try { await ({ overview, vendors, products, orders, riders })[t](); } catch (e) { toast(e.message, true); }
+  try { await ({ overview, vendors, products, orders, riders, settings })[t](); } catch (e) { toast(e.message, true); }
 }
 
 async function overview() {
@@ -76,6 +76,18 @@ async function orders() {
     <div class="mut">Pickup: ${esc(o.vendor.address)} (${esc(o.vendor.phone)})<br>Deliver to: ${esc(o.buyer.name)}, ${esc(o.buyer.phone)}, ${esc(o.buyer.address)}<br>Source: ${esc(o.src)}${o.rider ? ` · Rider: ${esc(o.rider.name)}` : ''}</div>
     ${['paid', 'ready', 'assigned'].includes(o.status) ? `<div class="row" style="margin-top:8px"><select data-r="${o.id}"><option value="">Assign rider…</option>${rs.map(r => `<option value="${r.id}" ${o.riderId === r.id ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}</select></div>` : ''}</div>`).join('') : '<div class="empty">No orders yet.</div>';
   $$('[data-r]').forEach(s => s.onchange = async () => { if (!s.value) return; try { await A(`/api/admin/orders/${s.dataset.r}/assign`, { method: 'POST', body: { riderId: s.value } }); toast('Rider assigned'); orders(); } catch (e) { toast(e.message, true); } });
+}
+
+async function settings() {
+  const { deliveryFee } = await A('/api/admin/settings');
+  $('#body').innerHTML = `<div class="box"><h3 style="margin-top:0">Delivery fee</h3>
+    <p class="mut">A flat fee for each vendor's part of an order, paid by the buyer to the rider. New orders use the new amount straight away. Orders already placed keep the fee they were placed with.</p>
+    <label for="fee">Fee in naira</label><input id="fee" type="number" min="0" step="1" value="${esc(deliveryFee)}">
+    <button class="btn" id="savefee" style="margin-top:12px">Save delivery fee</button></div>`;
+  $('#savefee').onclick = async () => {
+    try { const r = await A('/api/admin/settings', { method: 'POST', body: { deliveryFee: $('#fee').value } }); $('#fee').value = r.deliveryFee; toast('Delivery fee saved: ' + naira(r.deliveryFee)); }
+    catch (e) { toast(e.message, true); }
+  };
 }
 
 async function riders() {

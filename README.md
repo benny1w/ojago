@@ -26,7 +26,7 @@ Open http://localhost:3000
 | `PORT` | 3000 | Port |
 | `ADMIN_PASSWORD` | admin123 | **Change this** |
 | `SITE_NAME` | ShopHub | Brand name |
-| `DELIVERY_FEE` | 1500 | Flat delivery fee (₦) per vendor order, paid to the rider |
+| `DELIVERY_FEE` | 1500 | Starting delivery fee (₦) per vendor order. After that, change it any time in **Admin > Settings** |
 | `AUTO_APPROVE` | off | Set `1` to approve vendors automatically |
 | `DATA_DIR` | ./data | Database + uploaded images, used only when Supabase is not set (needs a persistent disk) |
 | `SUPABASE_URL` | none | Your project URL, like `https://abcd1234.supabase.co`. Turns on Supabase storage |
