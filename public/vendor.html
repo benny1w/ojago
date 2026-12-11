@@ -5,6 +5,9 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Vendor dashboard</title>
 <link rel="stylesheet" href="/style.css">
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#ff5a1f">
+<link rel="apple-touch-icon" href="/icons/icon-192.png">
 </head>
 <body>
 <header class="top"><a href="/" class="logo">← Store</a><b style="flex:1">Vendor dashboard</b><button class="btn ghost sm hidden" id="logout">Log out</button></header>
@@ -12,6 +15,7 @@
 <script src="/app.js"></script>
 <script>
 const seenPaid = new Set();
+let lastSig = '';
 let token = getToken(), vendor = null, products = [], orders = [], tab = 'products', editing = null, images = [], poll;
 const app = $('#app');
 
@@ -41,6 +45,7 @@ async function boot() {
   if (!me.vendor) return shopForm(me.user);
   vendor = (await api('/api/vendor/me', { token })).vendor;
   $('#logout').classList.remove('hidden');
+  pushStart(token); mountSupport(getToken);
   await Promise.all([loadProducts(), loadOrders()]);
   orders.filter(o => o.status === 'paid').forEach(o => seenPaid.add(o.id));
   if (orders.some(o => o.status === 'paid')) tab = 'orders';
@@ -50,14 +55,16 @@ async function boot() {
       const fresh = orders.filter(o => o.status === 'paid' && !seenPaid.has(o.id));
       fresh.forEach(o => seenPaid.add(o.id));
       if (fresh.length) beepAlert(fresh.length === 1 ? 'New paid order! Open Orders and accept it.' : fresh.length + ' new paid orders!');
-      if (tab === 'orders' || fresh.length) { if (!editing) draw(); } else draw();
+      // Never redraw while the vendor is typing in a form: only refresh the orders list, and only if it changed.
+      const sig = orders.map(o => o.id + o.status + (o.riderId || '')).join();
+      if (sig !== lastSig) { lastSig = sig; if (tab === 'orders') draw(); else $$('.tabs button[data-t=orders]').forEach(b => { const n = orders.filter(o => ['paid', 'accepted'].includes(o.status)).length; b.textContent = 'Orders' + (n ? ' • ' + n : ''); }); }
     } catch {}
   }, 10000);
   draw();
 }
 const loadProducts = async () => products = (await api('/api/vendor/products', { token })).products;
 const loadOrders = async () => orders = (await api('/api/vendor/orders', { token })).orders;
-$('#logout').onclick = () => { setToken(null); token = null; clearInterval(poll); authView(); };
+$('#logout').onclick = () => { setToken(null); token = null; clearInterval(poll); unmountSupport(); const c = document.getElementById('pushchip'); if (c) c.remove(); authView(); };
 
 function draw() {
   const pend = orders.filter(o => o.status === 'paid' || o.status === 'accepted').length;
@@ -129,16 +136,32 @@ function drawOrders() {
   });
 }
 
+function isOpenNow() {
+  if (vendor.open === false) return false;
+  const h = vendor.hours; if (!h || !h.from || !h.to) return true;
+  const d = new Date(Date.now() + 3600e3), m = d.getUTCHours() * 60 + d.getUTCMinutes(), f = +h.from.slice(0, 2) * 60 + +h.from.slice(3), t = +h.to.slice(0, 2) * 60 + +h.to.slice(3);
+  return f <= t ? m >= f && m < t : m >= f || m < t;
+}
 async function drawProfile() {
   let ea = { earned: 0, paid: 0, owed: 0, entries: [] };
   try { ea = (await api('/api/vendor/earnings', { token })).earnings; } catch {}
   $('#body').innerHTML = `<div class="box"><h3 style="margin-top:0">Earnings</h3><div class="row"><span>Owed to you</span><b>${naira(ea.owed)}</b></div><div class="row"><span>Already paid out</span><b>${naira(ea.paid)}</b></div><div class="mut">${ea.entries.slice(0, 10).map(e => `#${esc(e.code)} ${naira(e.amount)} ${e.paidAt ? '✅ paid' : '⏳ owed'}`).join('<br>')}</div></div><div class="box"><h3 style="margin-top:0">${esc(vendor.name)}</h3>
     <div class="mut">Status: ${vendor.suspended ? 'Suspended' : vendor.approved ? 'Approved ✅' : 'Pending approval'}</div>
+    ${!(vendor.lat != null && vendor.lng != null) ? '<div class="note"><b>Set your shop location below.</b> Delivery fees are worked out from it and the buyer sees the map.</div>' : ''}
+    <div class="row" style="margin:10px 0"><div><b>${isOpenNow() ? 'Shop is open' : 'Shop is closed'}</b><div class="mut">${vendor.open === false ? 'You switched it off.' : vendor.hours ? 'Following your opening hours.' : 'Open all day.'} Buyers cannot order when closed.</div></div><button class="btn ${vendor.open === false ? 'green' : 'red'} sm" id="tg">${vendor.open === false ? 'Open shop' : 'Close shop'}</button></div>
+    <div class="two"><div><label>Opens at</label><input id="hf" type="time" value="${esc(vendor.hours ? vendor.hours.from : '')}"></div><div><label>Closes at</label><input id="ht" type="time" value="${esc(vendor.hours ? vendor.hours.to : '')}"></div></div>
+    <div class="row" style="justify-content:flex-start;gap:8px;margin:8px 0"><button class="btn ghost sm" id="hs">Save hours</button><button class="btn ghost sm" id="hc">Open all day</button></div>
+    <div class="row" style="justify-content:flex-start;gap:8px;margin:8px 0"><button class="btn ghost sm" id="gl">📍 Use my current location</button><span class="mut">${vendor.lat != null ? 'Location saved ✅' : 'Stand at your shop, then tap.'}</span></div>
     <div class="mut" style="margin:6px 0">Your shop link:</div><input readonly value="${esc(location.origin)}/?src=shop" onclick="this.select()">
     <div class="two"><div><label>Phone</label><input id="ph" value="${esc(vendor.phone)}"></div><div><label>WhatsApp</label><input id="wa" value="${esc(vendor.whatsapp)}"></div></div>
     <label>Shop address</label><input id="ad" value="${esc(vendor.address)}">
     <label>Bank name</label><input id="bn" value="${esc(vendor.bank.bankName)}"><div class="two"><div><label>Account number</label><input id="an" value="${esc(vendor.bank.accountNumber)}"></div><div><label>Account name</label><input id="ac" value="${esc(vendor.bank.accountName)}"></div></div>
     <button class="btn" id="sv" style="margin-top:12px">Save</button></div>`;
+  const patch = async (b, msg) => { try { vendor = (await api('/api/vendor/profile', { method: 'POST', token, body: b })).vendor; toast(msg); drawProfile(); } catch (e) { toast(e.message, true); } };
+  $('#tg').onclick = () => patch({ open: vendor.open === false }, vendor.open === false ? 'Shop is open' : 'Shop is closed');
+  $('#hs').onclick = () => $('#hf').value && $('#ht').value ? patch({ hours: { from: $('#hf').value, to: $('#ht').value } }, 'Hours saved') : toast('Pick both times', true);
+  $('#hc').onclick = () => patch({ hours: null }, 'Open all day');
+  $('#gl').onclick = () => navigator.geolocation ? navigator.geolocation.getCurrentPosition(p => patch({ location: { lat: p.coords.latitude, lng: p.coords.longitude } }, 'Shop location saved'), () => toast('Could not get your location. Allow location access.', true), { enableHighAccuracy: true, timeout: 15000 }) : toast('Your browser cannot share location', true);
   $('#sv').onclick = async () => {
     try { vendor = (await api('/api/vendor/profile', { method: 'POST', token, body: { phone: $('#ph').value, whatsapp: $('#wa').value, address: $('#ad').value, bank: { bankName: $('#bn').value, accountNumber: $('#an').value, accountName: $('#ac').value } } })).vendor; toast('Saved'); }
     catch (e) { toast(e.message, true); }

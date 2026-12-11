@@ -5,9 +5,12 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Ride with us</title>
 <link rel="stylesheet" href="/style.css">
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#ff5a1f">
+<link rel="apple-touch-icon" href="/icons/icon-192.png">
 </head>
 <body>
-<header class="top"><a href="/" class="logo" id="logo">Store</a><b style="flex:1">Rider</b><button class="btn ghost sm hidden" id="logout">Log out</button></header>
+<header class="top"><a href="/" class="logo" id="logo">Store</a><b style="flex:1" id="who">Rider</b><button class="btn ghost sm hidden" id="logout">Log out</button></header>
 <div class="wrap" id="app"></div>
 <script src="/app.js"></script>
 <script>
@@ -39,10 +42,11 @@ async function boot() {
   try { me = await api('/api/user/me', { token }); } catch (e) { if (e.status === 401) { token = null; setToken(null); return authView(); } app.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
   if (!me.rider) return riderForm(me.user);
   rider = (await api('/api/rider/me', { token })).rider;
+  pushStart(token); mountSupport(getToken);
   $('#logout').classList.remove('hidden');
   clearInterval(timer); await refresh(); timer = setInterval(refresh, 10000);
 }
-$('#logout').onclick = () => { setToken(null); token = null; clearInterval(timer); authView(); };
+$('#logout').onclick = () => { setToken(null); token = null; clearInterval(timer); stopSharing(); unmountSupport(); const c = document.getElementById('pushchip'); if (c) c.remove(); authView(); };
 
 function alertNew(n) { beepAlert(n === 1 ? 'New delivery available!' : n + ' new deliveries!'); }
 async function refresh() {
@@ -77,19 +81,31 @@ function card(o, mode) {
     ${mode === 'mine' && o.status === 'picked_up' ? `<button class="btn green block" data-s="delivered" data-id="${o.id}" style="margin-top:8px">Delivered ✔</button>` : ''}</div>`;
 }
 
+let geoWatch = null, lastSent = 0, geoMsg = '';
+function stopSharing() { if (geoWatch != null) { navigator.geolocation.clearWatch(geoWatch); geoWatch = null; } }
+function syncSharing(on) {
+  if (!on) { stopSharing(); geoMsg = ''; return; }
+  if (geoWatch != null || !navigator.geolocation) return;
+  geoMsg = 'Starting location sharing…';
+  geoWatch = navigator.geolocation.watchPosition(p => {
+    geoMsg = 'Sharing your location with the buyer';
+    if (Date.now() - lastSent < 7000) return; lastSent = Date.now();
+    api('/api/rider/location', { method: 'POST', token, body: { lat: p.coords.latitude, lng: p.coords.longitude } }).catch(() => {});
+  }, () => { geoMsg = 'Location is blocked. Allow location for this site so buyers can see you on the map.'; }, { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 });
+}
 function draw() {
   if (!rider) return;
   if (rider.suspended) { app.innerHTML = '<div class="empty">Your rider account is suspended. Contact us.</div>'; return; }
   if (rider.approved === false) { app.innerHTML = `<div class="box"><h3 style="margin-top:0">Hi ${esc(rider.name)}</h3><p>Your account is waiting for approval. Come back soon. This page checks automatically.</p></div>`; return; }
+  $('#who').textContent = rider.name;
   const active = mine.filter(o => !['delivered', 'cancelled'].includes(o.status)), done = mine.filter(o => ['delivered', 'cancelled'].includes(o.status));
-  const nt = 'Notification' in window && Notification.permission === 'default';
+  syncSharing(active.some(o => ['accepted', 'ready', 'picked_up'].includes(o.status)));
   app.innerHTML = `<div class="tabs"><button data-t="available" class="${tab === 'available' ? 'on' : ''}">Available${av.length ? ' • ' + av.length : ''}</button><button data-t="mine" class="${tab === 'mine' ? 'on' : ''}">My deliveries${active.length ? ' • ' + active.length : ''}</button><button data-t="earnings" class="${tab === 'earnings' ? 'on' : ''}">Earnings</button></div>
-    ${nt ? '<button class="btn ghost block" id="ask" style="margin-bottom:10px">Turn on phone alerts</button>' : ''}
+    ${geoMsg ? `<div class="note" style="margin-top:0">📍 ${esc(geoMsg)}</div>` : ''}
     <div id="body">${tab === 'available' ? (av.length ? av.map(o => card(o, 'avail')).join('') : '<div class="empty">No orders waiting. Orders show here after the shop accepts them. Keep this page open and you will hear a sound.</div>')
       : tab === 'mine' ? (active.length ? active.map(o => card(o, 'mine')).join('') : '<div class="empty">No active deliveries.</div>') + (done.length ? `<h3>Finished</h3>${done.slice(0, 10).map(o => card(o, 'done')).join('')}` : '')
       : earn ? `<div class="box"><div class="row"><span>Owed to you</span><b>${naira(earn.owed)}</b></div><div class="row"><span>Already paid</span><b>${naira(earn.paid)}</b></div><div class="mut" style="margin-top:8px">${earn.entries.slice(0, 20).map(e => `#${esc(e.code)} ${naira(e.amount)} ${e.paidAt ? '✅ paid' : '⏳ owed'}`).join('<br>') || 'No finished deliveries yet.'}</div></div>` : ''}</div>`;
   $$('.tabs button').forEach(b => b.onclick = async () => { tab = b.dataset.t; if (tab === 'earnings') { try { earn = (await api('/api/rider/earnings', { token })).earnings; } catch {} } unlockSound(); draw(); });
-  if ($('#ask')) $('#ask').onclick = () => Notification.requestPermission().then(draw);
   $$('[data-claim]').forEach(b => b.onclick = async () => { b.disabled = true; try { await api(`/api/rider/orders/${b.dataset.claim}/claim`, { method: 'POST', token }); toast('It is yours. Go to the shop.'); tab = 'mine'; await refresh(); } catch (e) { toast(e.message, true); await refresh(); } });
   $$('[data-s]').forEach(b => b.onclick = async () => { try { await api(`/api/rider/orders/${b.dataset.id}/status`, { method: 'POST', token, body: { status: b.dataset.s } }); await refresh(); } catch (e) { toast(e.message, true); } });
 }

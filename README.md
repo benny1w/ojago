@@ -53,6 +53,18 @@ Run **one copy** of the app only. Two copies at once would overwrite each other'
 
 Everybody signs up once as a **customer** (name, email, phone, password) and logs in with email or phone. From the account menu they can also tap **Become a vendor** (shop name, address, bank) or **Become a rider** (bike or car, area, bank). Admin approves new vendors and riders. One login works on the store, `/vendor` and `/rider`.
 
+## What else is built in
+
+- **Shop open/closed:** vendors switch their shop open or closed and can set daily opening hours (Nigerian time) in **My shop → Shop & payout**. Buyers cannot order from a closed shop.
+- **Delivery fee by distance:** the fee is the base delivery fee plus a price per km, rounded up to the next ₦50 (Admin → Settings). Vendors save their shop location with one tap; buyers tap "Use my location" at checkout. A shop with no saved location only charges the base fee.
+- **Live rider map:** riders share their location while they have an active delivery. Buyers tap **Track rider** to see the shop, their address and the rider moving, with a time estimate. The map uses Leaflet and OpenStreetMap tiles from unpkg.com, which is fine for small traffic. For heavy use, switch to a paid tile provider.
+- **Order history and Order again** in each customer's account.
+- **Support chat:** a chat bubble on every page for logged-in users. You answer in **Admin → Support**.
+- **Forgot password:** the person taps "Forgot password?", you see the request in **Admin → Users** (red badge), tap **Create reset code**, and send the 6-digit code by WhatsApp. Put your WhatsApp number in Admin → Settings so the page links to it.
+- **Alerts:** a sound plays while the site is open (new order for vendors, new delivery for riders, order updates for buyers, payments and messages for you). Install the app to the phone's home screen and tap **Turn on phone alerts** to also get notifications when the page is closed. On iPhone this only works after the site is added to the Home Screen (iOS 16.4 or newer).
+- **Install as an app (PWA):** Install app button in the account menu and the footer.
+- **Admin charts:** orders and money paid in for the last 14 days, and a Best shops table.
+
 ## Order flow (money goes through you, like HeyFood)
 
 1. Customer logs in, picks **Delivery** or **Pickup**, and sees Subtotal, **Service fee** (default 15%), Delivery fee and Total. One shop per order.

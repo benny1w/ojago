@@ -6,6 +6,9 @@
 <!--META-->
 <title>OjaGo</title>
 <link rel="stylesheet" href="/style.css">
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#ff5a1f">
+<link rel="apple-touch-icon" href="/icons/icon-192.png">
 </head>
 <body>
 <header class="top">
@@ -22,7 +25,7 @@
 </section>
 <div id="cats" class="chips"></div>
 <main id="grid" class="grid"></main>
-<footer style="text-align:center;padding:24px 16px;color:var(--mut)"><a href="/vendor"><b>Sell on OjaGo</b></a> &nbsp;·&nbsp; <a href="/rider"><b>Become a rider</b></a></footer>
+<footer style="text-align:center;padding:24px 16px;color:var(--mut)"><a href="/vendor"><b>Sell on OjaGo</b></a> &nbsp;·&nbsp; <a href="/rider"><b>Become a rider</b></a> &nbsp;·&nbsp; <a href="#" id="instLink"><b>Install app</b></a></footer>
 <div id="modal" class="modal hidden"><div class="sheet" id="sheet"></div></div>
 <script src="/app.js"></script>
 <script>
@@ -38,8 +41,9 @@ const saveCart = () => {
   localStorage.setItem('cart', JSON.stringify(cart));
   $('#cartCount').textContent = Object.values(cart).reduce((a, i) => a + i.qty, 0);
 };
+let _trk = null;
 const openModal = html => { $('#sheet').innerHTML = `<button class="close" id="x">×</button>` + html; $('#modal').classList.remove('hidden'); $('#x').onclick = closeModal; };
-function closeModal() { $('#modal').classList.add('hidden'); if (location.pathname.startsWith('/p/')) history.pushState({}, '', '/'); }
+function closeModal() { clearInterval(_trk); $('#modal').classList.add('hidden'); if (location.pathname.startsWith('/p/')) history.pushState({}, '', '/'); }
 $('#modal').onclick = e => { if (e.target.id === 'modal') closeModal(); };
 
 async function loadProducts() {
@@ -56,7 +60,7 @@ function render() {
   $('#grid').innerHTML = list.length ? list.map(p => `
     <div class="card pcard" data-id="${esc(p.id)}">
       <div class="pimg" style="${p.images[0] ? `background-image:url('${esc(p.images[0])}')` : ''}">${p.images[0] ? '' : '🛍️'}${p.featured ? '<span class="tag">Featured</span>' : ''}</div>
-      <div class="pbody"><div class="pname">${esc(p.name)}</div><div class="pprice">${naira(p.price)}</div><div class="pven">${esc(p.vendorName)}</div></div>
+      <div class="pbody"><div class="pname">${esc(p.name)}</div><div class="pprice">${naira(p.price)}</div><div class="pven">${esc(p.vendorName)}${p.open === false ? ' · <b>Closed</b>' : ''}</div></div>
     </div>`).join('') : '<div class="empty" style="grid-column:1/-1">No products yet. Check back soon!</div>';
   $$('.pcard').forEach(c => c.onclick = () => openProduct(c.dataset.id, true));
 }
@@ -71,7 +75,7 @@ async function openProduct(id, push) {
     <div class="row"><span class="price">${naira(p.price)}</span><span class="mut">by ${esc(p.vendorName)}</span></div>
     <p>${esc(p.description || 'No description.').replace(/\n/g, '<br>')}</p>
     ${p.stock != null ? `<div class="mut">${p.stock} in stock</div>` : ''}
-    <button class="btn block" id="add" style="margin-top:12px">Add to cart</button>`);
+    <button class="btn block" id="add" style="margin-top:12px" ${p.open === false ? 'disabled' : ''}>${p.open === false ? 'Shop is closed right now' : 'Add to cart'}</button>`);
   $('#add').onclick = () => { if (addToCart(p)) { closeModal(); toast('Added to cart'); } };
 }
 function addToCart(p) {
@@ -83,19 +87,28 @@ function addToCart(p) {
 }
 
 let METHOD = localStorage.getItem('method') === 'pickup' ? 'pickup' : 'delivery';
-function feesFor(sub) {
+let COORDS = null; try { COORDS = JSON.parse(sessionStorage.getItem('coords') || 'null'); } catch {}
+function useMyLocation(then) {
+  if (!navigator.geolocation) return toast('Your browser cannot share location', true);
+  toast('Getting your location…');
+  navigator.geolocation.getCurrentPosition(p => { COORDS = { lat: p.coords.latitude, lng: p.coords.longitude }; try { sessionStorage.setItem('coords', JSON.stringify(COORDS)); } catch {} then(); },
+    () => toast('Could not get your location. Allow location access in your browser.', true), { enableHighAccuracy: true, timeout: 15000 });
+}
+function feesFor(sub, deliveryFee) {
   const service = Math.round(sub * (CONFIG.serviceFeePercent || 0) / 100);
-  const delivery = METHOD === 'delivery' ? CONFIG.deliveryFee : 0;
+  const delivery = METHOD === 'delivery' ? deliveryFee : 0;
   return { service, delivery, total: sub + service + delivery };
 }
-function openCart() {
+async function openCart() {
   const items = Object.values(cart);
   if (!items.length) return openModal('<h2>Your cart</h2><div class="empty">Your cart is empty.</div>');
   const sub = items.reduce((a, i) => a + i.price * i.qty, 0);
-  const f = feesFor(sub);
+  const keep = ['bn', 'bp', 'ba', 'nt', 'rn'].reduce((o, id) => { const el = $('#' + id); if (el) o[id] = el.value; return o; }, {});
+  let Q = { deliveryFee: CONFIG.deliveryFee, km: null, needLocation: false };
+  if (METHOD === 'delivery') { try { Q = await api(`/api/quote?vendorId=${encodeURIComponent(items[0].vendorId)}${COORDS ? `&lat=${COORDS.lat}&lng=${COORDS.lng}` : ''}`); } catch {} }
+  const f = feesFor(sub, Q.deliveryFee);
   const b = { name: ME ? ME.name : '', phone: ME ? ME.phone : '', address: ME ? ME.address : '', ...JSON.parse(localStorage.getItem('buyer') || '{}') };
   if (ME) { b.name = ME.name; b.phone = ME.phone; }
-  const keep = ['bn', 'bp', 'ba', 'nt', 'rn'].reduce((o, id) => { const el = $('#' + id); if (el) o[id] = el.value; return o; }, {});
   openModal(`<h2>Your cart</h2>
     <div class="mut" style="margin-bottom:6px">From <b>${esc(items[0].vendorName)}</b></div>
     ${items.map(i => `<div class="line">${i.image ? `<img src="${esc(i.image)}" alt="">` : '<img alt="">'}<div class="g"><div style="font-weight:600">${esc(i.name)}</div><div class="mut">${naira(i.price)}</div></div>
@@ -104,26 +117,29 @@ function openCart() {
     <label>Your name</label><input id="bn" value="${esc(keep.bn ?? b.name ?? '')}">
     <label>Phone (WhatsApp)</label><input id="bp" type="tel" value="${esc(keep.bp ?? b.phone ?? '')}">
     ${METHOD === 'delivery' ? `<label>Delivery address</label><textarea id="ba">${esc(keep.ba ?? b.address ?? '')}</textarea>
+    <div class="row" style="justify-content:flex-start;gap:10px;margin:8px 0"><button class="btn ghost sm" id="loc" type="button">📍 ${COORDS ? 'Update my location' : 'Use my location'}</button><span class="mut">${Q.km != null ? `About ${Q.km} km from the shop` : COORDS ? 'Location saved' : ''}</span></div>
+    ${Q.needLocation ? '<div class="note">Tap "Use my location" so we can work out your delivery fee.</div>' : ''}
     <label>Instructions for the rider (optional)</label><input id="rn" maxlength="200" placeholder="e.g. Call me at the gate" value="${esc(keep.rn ?? '')}">` : `<div class="note">You will collect this order from the shop. The address is shown after you place the order.</div>`}
     <label>Note to the shop (optional)</label><input id="nt" maxlength="200" placeholder="e.g. No pepper" value="${esc(keep.nt ?? '')}">
     <div class="box" style="margin-top:12px">
       <div class="row"><span>Subtotal</span><b>${naira(sub)}</b></div>
       <div class="row"><span>Service fee (${CONFIG.serviceFeePercent}%)</span><b>${naira(f.service)}</b></div>
-      ${METHOD === 'delivery' ? `<div class="row"><span>Delivery fee</span><b>${naira(f.delivery)}</b></div>` : ''}
-      <div class="row" style="border-top:1px solid var(--bd);margin-top:6px;padding-top:6px"><b>Total</b><b>${naira(f.total)}</b></div>
+      ${METHOD === 'delivery' ? `<div class="row"><span>Delivery fee</span><b>${Q.needLocation ? '—' : naira(f.delivery)}</b></div>` : ''}
+      <div class="row" style="border-top:1px solid var(--bd);margin-top:6px;padding-top:6px"><b>Total</b><b>${Q.needLocation ? '—' : naira(f.total)}</b></div>
     </div>
-    <button class="btn block" id="place" style="margin-top:12px">Place order · ${naira(f.total)}</button>`);
+    <button class="btn block" id="place" style="margin-top:12px" ${Q.needLocation ? 'disabled' : ''}>Place order${Q.needLocation ? '' : ' · ' + naira(f.total)}</button>`);
   $$('.seg button').forEach(btn => btn.onclick = () => { METHOD = btn.dataset.m; localStorage.setItem('method', METHOD); openCart(); });
   $$('.qty button').forEach(btn => btn.onclick = () => {
     const c = cart[btn.dataset.id]; c.qty += Number(btn.dataset.d);
     if (c.qty < 1) delete cart[btn.dataset.id]; saveCart(); openCart();
   });
+  if ($('#loc')) $('#loc').onclick = () => useMyLocation(openCart);
   $('#place').onclick = async () => {
     if (!getToken()) { return openAuth('Create an account or log in to place your order.', openCart); }
     const buyer = { name: $('#bn').value, phone: $('#bp').value, address: METHOD === 'delivery' ? $('#ba').value : '' };
     $('#place').disabled = true;
     try {
-      const d = await api('/api/orders', { method: 'POST', token: getToken(), body: { buyer, method: METHOD, note: $('#nt').value, riderNote: $('#rn') ? $('#rn').value : '', items: items.map(i => ({ productId: i.id, qty: i.qty })), src: SRC() } });
+      const d = await api('/api/orders', { method: 'POST', token: getToken(), body: { buyer, method: METHOD, coords: METHOD === 'delivery' ? COORDS : null, note: $('#nt').value, riderNote: $('#rn') ? $('#rn').value : '', items: items.map(i => ({ productId: i.id, qty: i.qty })), src: SRC() } });
       localStorage.setItem('buyer', JSON.stringify({ ...buyer, address: buyer.address || b.address || '' }));
       cart = {}; saveCart(); showPay(d.order);
     } catch (e) { toast(e.message, true); $('#place').disabled = false; }
@@ -152,12 +168,41 @@ function showPay(o) {
     catch (e) { toast(e.message, true); $('#paid').disabled = false; }
   };
 }
-let ME = null;
-function setMe(u) { ME = u; $('#acctBtn').textContent = u ? u.name.split(' ')[0] : 'Log in'; }
+let ME = null, _meId = null, _watch = null, _lastSt = null;
+function setMe(u) {
+  ME = u; $('#acctBtn').textContent = u ? u.name.split(' ')[0] : 'Log in';
+  if (u && u.id !== _meId) { _meId = u.id; pushStart(getToken()); mountSupport(getToken); startOrderWatch(); }
+  else if (!u && _meId) { _meId = null; unmountSupport(); stopOrderWatch(); const c = document.getElementById('pushchip'); if (c) c.remove(); }
+}
+// Checks your orders every 15 seconds while the site is open and beeps when a status changes.
+function startOrderWatch() {
+  if (_watch) return; _lastSt = null;
+  const tick = async () => {
+    try {
+      const d = await api('/api/user/orders', { token: getToken() }), m = {};
+      d.orders.forEach(o => m[o.code] = o.status);
+      if (_lastSt) d.orders.forEach(o => { if (_lastSt[o.code] && _lastSt[o.code] !== o.status) beepAlert(`Order #${o.code}: ${STATUS[o.status] || o.status}`); });
+      _lastSt = m;
+    } catch {}
+  };
+  tick(); _watch = setInterval(tick, 15000);
+}
+function stopOrderWatch() { clearInterval(_watch); _watch = null; _lastSt = null; }
 function openAuth(note, then) {
   openModal('<h2>Welcome</h2><div id="authbox"></div>');
   renderAuth($('#authbox'), u => { setMe(u); closeModal(); toast('Welcome, ' + u.name.split(' ')[0] + '!'); (then || openAccount)(); }, { note });
 }
+const ACTIVE = o => !['delivered', 'completed', 'cancelled'].includes(o.status);
+const orderCard = o => `<div class="box"><div class="row"><b>${esc(o.vendorName)}</b>${badge(o.status)}</div>
+  <div class="mut">#${esc(o.code)} · ${o.method === 'pickup' ? 'Pickup' : 'Delivery'} · ${new Date(o.createdAt).toLocaleDateString()} · ${o.items.map(i => `${i.qty}× ${esc(i.name)}`).join(', ')}</div>
+  <div class="row"><span class="mut">Total</span><b>${naira(o.total)}</b></div>
+  ${o.status === 'awaiting_payment' ? (o.buyerPaid ? '<div class="note">We are checking your payment.</div>' : `<button class="btn green block" data-pay="${esc(o.code)}">Pay ${naira(o.total)}</button>`) : ''}
+  ${o.pickupAddress && !['cancelled', 'completed'].includes(o.status) ? `<div class="mut">Collect from: <b>${esc(o.pickupAddress)}</b></div>` : ''}
+  ${o.rider ? `<div class="mut">Rider: <b>${esc(o.rider.name)}</b>${o.rider.vehicle ? ' · ' + esc(o.rider.vehicle) : ''} · <a href="tel:${esc(o.rider.phone)}">${esc(o.rider.phone)}</a></div>` : ''}
+  <div class="row" style="justify-content:flex-start;flex-wrap:wrap;margin-top:8px">
+    ${o.method === 'delivery' && ['accepted', 'ready', 'picked_up'].includes(o.status) && o.rider ? `<button class="btn sm" data-map="${esc(o.code)}">📍 Track rider</button>` : ''}
+    ${!ACTIVE(o) ? `<button class="btn ghost sm" data-again="${esc(o.code)}">Order again</button>` : ''}</div>
+  <details style="margin-top:6px"><summary class="mut" style="cursor:pointer">Details</summary><div class="mut">${o.history.map(h => `${esc(STATUS[h.status] || h.status)} — ${new Date(h.at).toLocaleString()}`).join('<br>')}</div></details></div>`;
 async function openAccount() {
   if (!getToken()) return openAuth();
   let me, orders;
@@ -165,24 +210,69 @@ async function openAccount() {
   catch (e) { if (e.status === 401) { setToken(null); setMe(null); return openAuth(); } return toast(e.message, true); }
   setMe(me.user);
   const vs = me.vendor ? (me.vendor.suspended ? 'Suspended' : me.vendor.approved ? 'Approved' : 'Waiting for approval') : '';
+  const act = orders.orders.filter(ACTIVE), past = orders.orders.filter(o => !ACTIVE(o));
   openModal(`<h2>Hi ${esc(me.user.name)}</h2><div class="mut">${esc(me.user.email || '')} · ${esc(me.user.phone)}</div>
     <div class="row" style="justify-content:flex-start;flex-wrap:wrap;margin:10px 0">
       <a class="btn ghost sm" href="/vendor">${me.vendor ? 'My shop' + (vs !== 'Approved' ? ' (' + vs + ')' : '') : 'Become a vendor'}</a>
       <a class="btn ghost sm" href="/rider">${me.rider ? 'Rider page' : 'Become a rider'}</a>
+      ${canInstall() ? '<button class="btn ghost sm" id="inst">Install app</button>' : ''}
       <button class="btn ghost sm" id="lo">Log out</button></div>
-    <h3>My orders</h3>
-    ${orders.orders.length ? orders.orders.map(o => `<div class="box"><div class="row"><b>${esc(o.vendorName)}</b>${badge(o.status)}</div>
-      <div class="mut">#${esc(o.code)} · ${o.method === 'pickup' ? 'Pickup' : 'Delivery'} · ${o.items.map(i => `${i.qty}× ${esc(i.name)}`).join(', ')}</div>
-      <div class="row"><span class="mut">Total</span><b>${naira(o.total)}</b></div>
-      ${o.status === 'awaiting_payment' ? (o.buyerPaid ? '<div class="note">We are checking your payment.</div>' : `<button class="btn green block" data-pay="${esc(o.code)}">Pay ${naira(o.total)}</button>`) : ''}
-      ${o.pickupAddress && !['cancelled', 'completed'].includes(o.status) ? `<div class="mut">Collect from: <b>${esc(o.pickupAddress)}</b></div>` : ''}
-      ${o.rider ? `<div class="mut">Rider: <b>${esc(o.rider.name)}</b> · <a href="tel:${esc(o.rider.phone)}">${esc(o.rider.phone)}</a></div>` : ''}
-      <div class="mut" style="margin-top:6px">${o.history.map(h => `${esc(STATUS[h.status] || h.status)} — ${new Date(h.at).toLocaleString()}`).join('<br>')}</div></div>`).join('') : '<div class="empty">No orders yet.</div>'}`);
+    <h3>Active orders</h3>${act.length ? act.map(orderCard).join('') : '<div class="empty">Nothing in progress.</div>'}
+    <h3>Order history</h3>${past.length ? past.map(orderCard).join('') : '<div class="empty">No past orders yet.</div>'}`);
   $('#lo').onclick = () => { setToken(null); setMe(null); closeModal(); showStore(false); };
+  if ($('#inst')) $('#inst').onclick = installApp;
   $$('[data-pay]').forEach(b => b.onclick = () => showPay(orders.orders.find(o => o.code === b.dataset.pay)));
+  $$('[data-map]').forEach(b => b.onclick = () => openTrackMap(b.dataset.map));
+  $$('[data-again]').forEach(b => b.onclick = () => reorder(orders.orders.find(o => o.code === b.dataset.again)));
+}
+async function reorder(o) {
+  let list = [];
+  try { list = (await api('/api/products')).products; } catch (e) { return toast(e.message, true); }
+  cart = {}; let missing = 0;
+  for (const it of o.items) {
+    const p = list.find(p => p.id === it.productId);
+    if (!p) { missing++; continue; }
+    cart[p.id] = { id: p.id, name: p.name, price: p.price, image: p.images[0] || '', vendorId: p.vendorId, vendorName: p.vendorName, qty: it.qty };
+  }
+  saveCart();
+  if (!Object.keys(cart).length) return toast('Those items are no longer available', true);
+  if (missing) toast('Some items are no longer available');
+  openCart();
+}
+
+// ---- live map: shop, your address and the rider moving ----
+function loadLeaflet() {
+  return new Promise((res, rej) => {
+    if (window.L) return res();
+    const css = document.createElement('link'); css.rel = 'stylesheet'; css.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css'; document.head.appendChild(css);
+    const js = document.createElement('script'); js.src = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js'; js.onload = res; js.onerror = rej; document.head.appendChild(js);
+  });
+}
+async function openTrackMap(code) {
+  openModal(`<h2>Track order #${esc(code)}</h2><div id="tinfo" class="mut">Loading…</div><div id="tmap" style="height:320px;border-radius:12px;margin-top:10px;background:#eee"></div><p class="mut" style="font-size:12px">The rider's location updates every few seconds.</p>`);
+  try { await loadLeaflet(); } catch { $('#tinfo').textContent = 'Could not load the map. Check your connection.'; return; }
+  const map = L.map('tmap').setView([7.38, 3.94], 12);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(map);
+  setTimeout(() => map.invalidateSize(), 250);
+  const icon = e => L.divIcon({ html: `<div style="font-size:28px;line-height:28px">${e}</div>`, className: '', iconSize: [30, 30], iconAnchor: [15, 15] });
+  const mk = {}; let fitted = false;
+  const put = (k, pos, emoji, label) => { if (!pos) return; if (mk[k]) mk[k].setLatLng([pos.lat, pos.lng]); else mk[k] = L.marker([pos.lat, pos.lng], { icon: icon(emoji), title: label }).addTo(map).bindTooltip(label); };
+  const upd = async () => {
+    try {
+      const t = await api(`/api/user/orders/${encodeURIComponent(code)}/track`, { token: getToken() });
+      $('#tinfo').innerHTML = `${badge(t.status)} ${t.rider ? `<br>Rider: <b>${esc(t.rider.name)}</b>${t.rider.vehicle ? ' · ' + esc(t.rider.vehicle) : ''} · <a href="tel:${esc(t.rider.phone)}">${esc(t.rider.phone)}</a>` : ''}
+        ${t.etaMin ? `<br>About <b>${t.etaMin} min</b> ${t.status === 'picked_up' ? 'to reach you' : 'to reach the shop'}` : ''}
+        ${t.rider && !t.rider.loc ? '<br>Waiting for the rider to share their location…' : ''}`;
+      put('shop', t.shop, '🏪', t.shopName || 'Shop'); put('dest', t.dest, '🏠', 'You'); put('rider', t.rider && t.rider.loc, '🛵', t.rider ? t.rider.name : 'Rider');
+      if (!fitted) { const pts = Object.values(mk).map(m => m.getLatLng()); if (pts.length) { fitted = true; pts.length === 1 ? map.setView(pts[0], 15) : map.fitBounds(L.latLngBounds(pts), { padding: [40, 40] }); } }
+      if (['delivered', 'completed', 'cancelled'].includes(t.status)) clearInterval(_trk);
+    } catch (e) { $('#tinfo').textContent = e.message; }
+  };
+  clearInterval(_trk); _trk = setInterval(upd, 6000); upd();
 }
 
 $('#cartBtn').onclick = openCart;
+$('#instLink').onclick = e => { e.preventDefault(); installApp(); };
 $('#acctBtn').onclick = () => { if (!getToken()) return $('#gate').scrollIntoView(); openAccount(); };
 let qt; $('#q').oninput = e => { clearTimeout(qt); qt = setTimeout(() => { query = e.target.value.trim(); loadProducts(); }, 250); };
 addEventListener('popstate', () => { if (location.pathname.startsWith('/p/')) openProduct(location.pathname.slice(3)); else $('#modal').classList.add('hidden'); });

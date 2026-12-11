@@ -39,7 +39,7 @@ function sb(method, p, { body, headers } = {}) {
 }
 
 // ---------- tiny JSON database ----------
-let db = { users: [], vendors: [], products: [], orders: [], riders: [], sessions: {}, visits: {}, settings: {} };
+let db = { support: [], push: [], users: [], vendors: [], products: [], orders: [], riders: [], sessions: {}, visits: {}, settings: {} };
 
 async function writeDb() {
   const json = JSON.stringify(db);
@@ -177,10 +177,10 @@ function readBody(req, limit) {
 const approvedVendor = id => { const v = db.vendors.find(v => v.id === id); return v && v.approved && !v.suspended ? v : null; };
 function pubProduct(p) {
   const v = db.vendors.find(v => v.id === p.vendorId);
-  return { id: p.id, name: p.name, description: p.description, price: p.price, category: p.category, images: p.images, stock: p.stock, featured: !!p.featured, vendorId: v.id, vendorName: v.name, vendorSlug: v.slug };
+  return { id: p.id, name: p.name, description: p.description, price: p.price, category: p.category, images: p.images, stock: p.stock, featured: !!p.featured, vendorId: v.id, vendorName: v.name, vendorSlug: v.slug, open: isOpen(v) };
 }
 function vendorSelf(v) { const { passHash, ...rest } = v; return rest; }
-function setStatus(o, status) { o.status = status; o.history.push({ status, at: now() }); }
+function setStatus(o, status) { o.status = status; o.history.push({ status, at: now() }); onStatus(o, status); }
 
 // ---------- routes ----------
 const routes = [];
@@ -194,20 +194,49 @@ function route(method, pattern, handler, auth) {
 // The delivery fee can be changed in Admin > Settings. The DELIVERY_FEE variable is only the starting value.
 const getFee = () => (db.settings && Number.isInteger(db.settings.deliveryFee) ? db.settings.deliveryFee : DELIVERY_FEE);
 
+const getPerKm = () => (db.settings && Number.isFinite(db.settings.perKm) ? db.settings.perKm : 100);
+const validCoord = (lat, lng) => Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180 && !(lat === 0 && lng === 0);
+function readCoords(c) { if (!c) return null; const lat = Number(c.lat), lng = Number(c.lng); return validCoord(lat, lng) ? { lat, lng } : null; }
+function haversine(a, b) {
+  const R = 6371, rad = x => x * Math.PI / 180, dLat = rad(b.lat - a.lat), dLng = rad(b.lng - a.lng);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+// Delivery fee = base fee + price per km x road distance (straight line x 1.3). Rounded up to the next 50.
+function quoteFor(v, coords) {
+  const base = getFee();
+  if (!(v && validCoord(v.lat, v.lng))) return { fee: base, km: null };
+  if (!coords) return { needLocation: true, fee: base, km: null };
+  const km = Math.round(haversine({ lat: v.lat, lng: v.lng }, coords) * 1.3 * 10) / 10;
+  return { fee: Math.min(100000, Math.ceil((base + getPerKm() * km) / 50) * 50), km };
+}
+// Open/closed: a manual switch plus optional daily hours, in Nigerian time (UTC+1).
+function isOpen(v) {
+  if (!v || v.open === false) return false;
+  const h = v.hours;
+  if (h && /^\d\d:\d\d$/.test(h.from || '') && /^\d\d:\d\d$/.test(h.to || '')) {
+    const d = new Date(Date.now() + 3600e3), m = d.getUTCHours() * 60 + d.getUTCMinutes();
+    const f = parseInt(h.from) * 60 + parseInt(h.from.slice(3)), t = parseInt(h.to) * 60 + parseInt(h.to.slice(3));
+    return f <= t ? m >= f && m < t : m >= f || m < t;
+  }
+  return true;
+}
+const hoursText = v => (v && v.hours && v.hours.from && v.hours.to ? ` Opening hours: ${v.hours.from} to ${v.hours.to}.` : '');
 const DEFAULT_PCT = 15;
 const getPct = () => (db.settings && Number.isFinite(db.settings.serviceFeePercent) ? db.settings.serviceFeePercent : DEFAULT_PCT);
 const getBank = () => (db.settings && db.settings.platformBank) || { bankName: '', accountNumber: '', accountName: '' };
 const bankReady = () => { const b = getBank(); return !!(b.bankName && b.accountNumber && b.accountName); };
 const normPhone = p => String(p || '').replace(/\D/g, '').slice(-10);
+const naira = n => '₦' + Number(n || 0).toLocaleString('en-NG');
 const FINAL = ['delivered', 'completed', 'cancelled'];
-function riderPublic(r) { return r ? { name: r.name, phone: r.phone } : null; }
+function riderPublic(r) { return r ? { name: r.name, phone: r.phone, vehicle: r.vehicle || '' } : null; }
 function vendorPublic(v) { return v ? { name: v.name, phone: v.phone, address: v.address } : null; }
 function buyerView(o) {
   const v = db.vendors.find(v => v.id === o.vendorId) || {};
   const r = o.riderId && db.riders.find(r => r.id === o.riderId);
   const view = {
-    code: o.code, status: o.status, method: o.method, items: o.items, subtotal: o.subtotal, serviceFee: o.serviceFee,
-    deliveryFee: o.deliveryFee, total: o.total, note: o.note, buyerPaid: !!o.buyerPaid, vendorName: v.name,
+    code: o.code, vendorId: o.vendorId, status: o.status, method: o.method, items: o.items, subtotal: o.subtotal, serviceFee: o.serviceFee,
+    deliveryFee: o.deliveryFee, distanceKm: o.distanceKm ?? null, total: o.total, note: o.note, buyerPaid: !!o.buyerPaid, vendorName: v.name,
     rider: riderPublic(r), history: o.history, createdAt: o.createdAt
   };
   if (o.status === 'awaiting_payment') view.payTo = getBank();
@@ -238,7 +267,7 @@ function orderForRider(o) {
   return { id: o.id, code: o.code, status: o.status, items: o.items, buyer: o.buyer, riderNote: o.riderNote, note: o.note, deliveryFee: o.deliveryFee, riderId: o.riderId, vendor: vendorPublic(v), createdAt: o.createdAt };
 }
 
-route('GET', '/api/config', () => ({ siteName: SITE_NAME, deliveryFee: getFee(), serviceFeePercent: getPct(), ordersOpen: bankReady() }));
+route('GET', '/api/config', () => ({ siteName: SITE_NAME, supportWhatsapp: (db.settings || {}).supportWhatsapp || '', deliveryFee: getFee(), perKm: getPerKm(), serviceFeePercent: getPct(), ordersOpen: bankReady() }));
 
 route('GET', '/api/products', ({ query }) => {
   const q = (query.q || '').toLowerCase(), cat = query.cat || '', vendor = query.vendor || '';
@@ -287,11 +316,19 @@ route('POST', '/api/orders', ({ auth, body, ip }) => {
   }
   if (Object.keys(byVendor).length > 1) fail(400, 'Order from one shop at a time. Remove the items from the other shop.');
   const [vendorId, lines] = Object.entries(byVendor)[0];
+  const shop = db.vendors.find(v => v.id === vendorId);
+  if (!isOpen(shop)) fail(400, `${shop.name} is closed right now.` + hoursText(shop));
+  const coords = readCoords(body.coords);
+  let deliveryFee = 0, distanceKm = null;
+  if (method === 'delivery') {
+    const q = quoteFor(shop, coords);
+    if (q.needLocation) fail(400, 'Tap "Use my location" so we can work out the delivery fee.');
+    deliveryFee = q.fee; distanceKm = q.km;
+  }
   const subtotal = lines.reduce((a, l) => a + l.p.price * l.qty, 0);
   const serviceFee = Math.round(subtotal * getPct() / 100);
-  const deliveryFee = method === 'delivery' ? getFee() : 0;
   const o = {
-    id: uid(6), code: crypto.randomBytes(3).toString('hex').toUpperCase(), vendorId, userId: me.id, buyer, method,
+    id: uid(6), code: crypto.randomBytes(3).toString('hex').toUpperCase(), vendorId, userId: me.id, buyer: { ...buyer, ...(coords && method === 'delivery' ? coords : {}) }, distanceKm, method,
     items: lines.map(l => ({ productId: l.p.id, name: l.p.name, price: l.p.price, qty: l.qty })),
     subtotal, serviceFee, deliveryFee, total: subtotal + serviceFee + deliveryFee,
     note: str(body.note, 200), riderNote: str(body.riderNote, 200), buyerPaid: false,
@@ -310,6 +347,7 @@ route('POST', '/api/orders/:code/paid', ({ auth, params }) => {
   if (o.status !== 'awaiting_payment') fail(400, 'This order is no longer waiting for payment');
   o.buyerPaid = true; o.buyerPaidAt = now();
   save();
+  notify('admin', 'Payment to confirm', `Order #${o.code}: buyer says they paid ${naira(o.total)}. Check your bank.`, '/admin');
   return { ok: true };
 }, 'user');
 
@@ -337,7 +375,7 @@ route('POST', '/api/user/login', ({ body, ip }) => {
 route('GET', '/api/user/me', ({ auth }) => {
   const u = db.users.find(u => u.id === auth.id);
   const v = u.vendorId && db.vendors.find(v => v.id === u.vendorId), r = u.riderId && db.riders.find(r => r.id === u.riderId);
-  return { user: userSelf(u), vendor: v ? { name: v.name, approved: v.approved, suspended: v.suspended } : null, rider: r ? { approved: r.approved !== false, suspended: !!r.suspended } : null };
+  return { user: userSelf(u), supportUnread: db.support.filter(m => m.userId === u.id && m.from === 'admin' && !m.seen).length, vendor: v ? { name: v.name, approved: v.approved, suspended: v.suspended } : null, rider: r ? { approved: r.approved !== false, suspended: !!r.suspended } : null };
 }, 'user');
 route('POST', '/api/user/profile', ({ auth, body }) => {
   const u = db.users.find(u => u.id === auth.id);
@@ -355,6 +393,7 @@ route('POST', '/api/user/become-vendor', ({ auth, body }) => {
   if (db.vendors.some(v => v.slug === slug)) slug += '-' + uid(2);
   const v = { id: uid(6), slug, name, email: u.email, phone: u.phone, whatsapp: str(body.whatsapp, 20) || u.phone, address: str(body.address, 240), bank, approved: AUTO_APPROVE, suspended: false, createdAt: now() };
   db.vendors.push(v); u.vendorId = v.id; save();
+  notify('admin', 'New vendor', `${name} wants to sell. Approve in Admin.`, '/admin');
   return { ok: true };
 }, 'user');
 route('POST', '/api/user/become-rider', ({ auth, body }) => {
@@ -364,6 +403,7 @@ route('POST', '/api/user/become-rider', ({ auth, body }) => {
   if (!bank.bankName || !bank.accountNumber || !bank.accountName) fail(400, 'Bank details are required so we can pay you');
   const r = { id: uid(5), name: u.name, phone: u.phone, vehicle: str(body.vehicle, 40), area: str(body.area, 80), bank, approved: AUTO_APPROVE, suspended: false, active: true, createdAt: now() };
   db.riders.push(r); u.riderId = r.id; save();
+  notify('admin', 'New rider', `${u.name} wants to ride. Approve in Admin.`, '/admin');
   return { ok: true };
 }, 'user');
 
@@ -376,6 +416,12 @@ route('POST', '/api/vendor/profile', ({ auth, body }) => {
   v.whatsapp = str(body.whatsapp, 20) || v.whatsapp;
   v.address = str(body.address, 240) || v.address;
   v.bank = { bankName: str(bk.bankName, 60) || v.bank.bankName, accountNumber: str(bk.accountNumber, 20) || v.bank.accountNumber, accountName: str(bk.accountName, 80) || v.bank.accountName };
+  if (typeof body.open === 'boolean') v.open = body.open;
+  if (body.hours !== undefined) {
+    const f = str((body.hours || {}).from, 5), t = str((body.hours || {}).to, 5);
+    v.hours = /^\d\d:\d\d$/.test(f) && /^\d\d:\d\d$/.test(t) ? { from: f, to: t } : null;
+  }
+  if (body.location !== undefined) { const c = readCoords(body.location); if (body.location && !c) fail(400, 'Could not read that location'); v.lat = c ? c.lat : null; v.lng = c ? c.lng : null; }
   save();
   return { vendor: vendorSelf(v) };
 }, 'vendor');
@@ -453,6 +499,24 @@ route('POST', '/api/admin/login', ({ body, ip }) => {
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) fail(401, 'Wrong password');
   return { token: newSession('admin', 'admin') };
 });
+function dailyStats() {
+  const days = [];
+  for (let i = 13; i >= 0; i--) { const d = new Date(Date.now() + 3600e3 - i * 864e5); days.push({ day: d.toISOString().slice(0, 10), orders: 0, sales: 0 }); }
+  db.orders.forEach(o => {
+    if (o.status === 'cancelled') return;
+    const k = new Date(new Date(o.createdAt).getTime() + 3600e3).toISOString().slice(0, 10), d = days.find(x => x.day === k);
+    if (d) { d.orders++; d.sales += o.total; }
+  });
+  return days;
+}
+function topShops() {
+  const m = {};
+  db.orders.filter(o => ['delivered', 'completed'].includes(o.status)).forEach(o => {
+    const e = (m[o.vendorId] ||= { orders: 0, sales: 0, serviceFees: 0 });
+    e.orders++; e.sales += o.subtotal; e.serviceFees += o.serviceFee;
+  });
+  return Object.entries(m).map(([id, e]) => ({ id, name: (db.vendors.find(v => v.id === id) || {}).name || '?', ...e })).sort((a, b) => b.sales - a.sales).slice(0, 10);
+}
 route('GET', '/api/admin/overview', () => {
   const done = db.orders.filter(o => ['delivered', 'completed'].includes(o.status));
   const sources = {};
@@ -466,9 +530,11 @@ route('GET', '/api/admin/overview', () => {
       products: db.products.length, orders: db.orders.length, completed: done.length,
       awaitingConfirm: db.orders.filter(o => o.status === 'awaiting_payment' && o.buyerPaid).length,
       sales: done.reduce((a, o) => a + o.subtotal, 0), serviceFees: done.reduce((a, o) => a + o.serviceFee, 0),
-      deliveryFees: done.reduce((a, o) => a + o.deliveryFee, 0), owedVendors: owed('vendor'), owedRiders: owed('rider')
+      deliveryFees: done.reduce((a, o) => a + o.deliveryFee, 0), owedVendors: owed('vendor'), owedRiders: owed('rider'),
+      supportUnread: db.support.filter(m => m.from === 'user' && !m.seen).length,
+      resetRequests: db.users.filter(u => u.resetRequestedAt && !u.resetDoneAt).length
     },
-    sources
+    sources, daily: dailyStats(), topShops: topShops()
   };
 }, 'admin');
 route('GET', '/api/admin/vendors', () => ({ vendors: db.vendors.map(v => ({ ...vendorSelf(v), productCount: db.products.filter(p => p.vendorId === v.id).length, orderCount: db.orders.filter(o => o.vendorId === v.id).length })) }), 'admin');
@@ -503,7 +569,7 @@ route('POST', '/api/admin/orders/:id/cancel', ({ params }) => {
   cancelOrder(o, true); save();
   return { order: o };
 }, 'admin');
-route('GET', '/api/admin/settings', () => ({ deliveryFee: getFee(), serviceFeePercent: getPct(), platformBank: getBank() }), 'admin');
+route('GET', '/api/admin/settings', () => ({ deliveryFee: getFee(), perKm: getPerKm(), serviceFeePercent: getPct(), platformBank: getBank(), supportWhatsapp: (db.settings || {}).supportWhatsapp || '' }), 'admin');
 route('POST', '/api/admin/settings', ({ body }) => {
   const s = (db.settings ||= {});
   if (body.deliveryFee !== undefined) {
@@ -516,18 +582,24 @@ route('POST', '/api/admin/settings', ({ body }) => {
     if (body.serviceFeePercent === '' || body.serviceFeePercent === null || !Number.isFinite(pct) || pct < 0 || pct > 50) fail(400, 'Enter the service fee as a percent from 0 to 50');
     s.serviceFeePercent = Math.round(pct * 100) / 100;
   }
+  if (body.perKm !== undefined) {
+    const k = Number(body.perKm);
+    if (body.perKm === '' || body.perKm === null || !Number.isInteger(k) || k < 0 || k > 5000) fail(400, 'Enter the price per km as a whole number of naira, from 0 to 5,000');
+    s.perKm = k;
+  }
+  if (body.supportWhatsapp !== undefined) s.supportWhatsapp = str(body.supportWhatsapp, 20);
   if (body.platformBank) {
     const bk = body.platformBank;
     s.platformBank = { bankName: str(bk.bankName, 60), accountNumber: str(bk.accountNumber, 20), accountName: str(bk.accountName, 80) };
   }
   save();
-  return { deliveryFee: getFee(), serviceFeePercent: getPct(), platformBank: getBank() };
+  return { deliveryFee: getFee(), perKm: getPerKm(), serviceFeePercent: getPct(), platformBank: getBank(), supportWhatsapp: s.supportWhatsapp || '' };
 }, 'admin');
 
 route('POST', '/api/admin/reset', ({ req, body }) => {
   if (body.confirm !== 'DELETE') fail(400, 'Type DELETE to confirm');
   const keep = req.headers['x-token'], me = db.sessions[keep];
-  db.users = []; db.vendors = []; db.products = []; db.orders = []; db.riders = []; db.ledger = []; db.visits = {};
+  db.support = []; db.push = []; db.users = []; db.vendors = []; db.products = []; db.orders = []; db.riders = []; db.ledger = []; db.visits = {};
   db.sessions = me ? { [keep]: me } : {};
   save();
   return { ok: true };
@@ -588,6 +660,7 @@ route('POST', '/api/rider/orders/:id/claim', ({ auth, params }) => {
   if (busy >= 3) fail(400, 'Finish your current deliveries before taking more');
   o.riderId = auth.id; o.history.push({ status: 'rider_assigned', at: now() });
   save();
+  { const rr = db.riders.find(r => r.id === auth.id); notify('u:' + o.userId, 'Rider on the way to the shop', `${rr.name} will deliver order #${o.code}.`, '/'); const vu = db.users.find(u => u.vendorId === o.vendorId); if (vu) notify('u:' + vu.id, 'Rider assigned', `${rr.name} will collect order #${o.code}.`, '/vendor'); }
   return { order: orderForRider(o) };
 }, 'rider');
 route('POST', '/api/rider/orders/:id/status', ({ auth, params, body }) => {
@@ -604,8 +677,184 @@ route('POST', '/api/rider/orders/:id/status', ({ auth, params, body }) => {
 route('GET', '/api/rider/earnings', ({ auth }) => { liveRider(auth); return { earnings: balance('rider', auth.id) }; }, 'rider');
 
 
+// ---------- alerts: phone push (works when the page is closed, after the app is installed) ----------
+const b64u = b => Buffer.from(b).toString('base64url');
+function vapid() {
+  const st = (db.settings ||= {});
+  if (!st.vapid) {
+    const { publicKey, privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+    const j = publicKey.export({ format: 'jwk' });
+    st.vapid = { pub: Buffer.concat([Buffer.from([4]), Buffer.from(j.x, 'base64url'), Buffer.from(j.y, 'base64url')]).toString('base64url'), priv: privateKey.export({ format: 'jwk' }) };
+    save();
+  }
+  return st.vapid;
+}
+// Sends an empty "wake up" push. The service worker then asks /api/push/pending for the text.
+async function pushOne(sub) {
+  const k = vapid(), u = new URL(sub.endpoint);
+  const head = b64u(JSON.stringify({ typ: 'JWT', alg: 'ES256' }));
+  const pay = b64u(JSON.stringify({ aud: u.origin, exp: Math.floor(Date.now() / 1000) + 12 * 3600, sub: 'mailto:' + (process.env.VAPID_EMAIL || 'support@ojago.app') }));
+  const sig = crypto.sign('sha256', Buffer.from(head + '.' + pay), { key: crypto.createPrivateKey({ key: k.priv, format: 'jwk' }), dsaEncoding: 'ieee-p1363' });
+  const r = await fetch(sub.endpoint, { method: 'POST', headers: { Authorization: `vapid t=${head}.${pay}.${b64u(sig)}, k=${k.pub}`, TTL: '86400', Urgency: 'high' }, signal: AbortSignal.timeout(10000) });
+  return r.status === 404 || r.status === 410 ? 'gone' : r.ok;
+}
+function notify(owner, title, body, url) {
+  const subs = db.push.filter(s => s.owner === owner);
+  if (!subs.length) return;
+  subs.forEach(sub => {
+    sub.pending = [...(sub.pending || []), { title, body, url: url || '/', at: now() }].slice(-10);
+    pushOne(sub).then(r => { if (r === 'gone') { db.push = db.push.filter(x => x !== sub); save(); } }).catch(e => console.error('Push failed:', e.message));
+  });
+  save();
+}
+function notifyRiders(title, body) {
+  db.users.filter(u => u.riderId).forEach(u => {
+    const r = db.riders.find(r => r.id === u.riderId);
+    if (r && r.approved !== false && !r.suspended && r.active !== false) notify('u:' + u.id, title, body, '/rider');
+  });
+}
+function onStatus(o, status) {
+  const buyer = 'u:' + o.userId, code = '#' + o.code, vu = db.users.find(u => u.vendorId === o.vendorId), ru = o.riderId && db.users.find(u => u.riderId === o.riderId);
+  if (status === 'paid') {
+    notify(buyer, 'Payment confirmed', `Order ${code} is paid. Waiting for the shop to accept.`, '/');
+    if (vu) notify('u:' + vu.id, 'New order!', `Order ${code}: ${o.items.map(i => i.qty + 'x ' + i.name).join(', ')}. Open Orders and accept it.`, '/vendor');
+  } else if (status === 'accepted') {
+    notify(buyer, 'The shop accepted your order', `Order ${code} is being prepared.`, '/');
+    if (o.method === 'delivery') notifyRiders('New delivery available', `Order ${code}: earn ${naira(o.deliveryFee)}. Tap to accept.`);
+  } else if (status === 'ready') {
+    if (o.method === 'pickup') notify(buyer, 'Ready for pickup', `Order ${code} is ready at the shop.`, '/');
+    else if (ru) { notify('u:' + ru.id, 'Order ready', `Order ${code} is ready. Go and collect it.`, '/rider'); notify(buyer, 'Order is ready', `The rider is collecting order ${code}.`, '/'); }
+  } else if (status === 'picked_up') notify(buyer, 'Your order is on the way', `The rider has picked up order ${code}. Track it live.`, '/');
+  else if (status === 'delivered') notify(buyer, 'Delivered', `Order ${code} has been delivered. Enjoy!`, '/');
+  else if (status === 'completed') notify(buyer, 'Order complete', `Order ${code} was collected. Thank you!`, '/');
+  else if (status === 'cancelled') { notify(buyer, 'Order cancelled', `Order ${code} was cancelled. If you paid, you will be refunded.`, '/'); if (ru) notify('u:' + ru.id, 'Order cancelled', `Order ${code} was cancelled.`, '/rider'); }
+}
+route('GET', '/api/push/key', () => ({ key: vapid().pub }));
+route('POST', '/api/push/subscribe', ({ req, body, ip }) => {
+  if (limited(ip, 'push', 60, 600000)) fail(429, 'Too many attempts');
+  const a = getAuth(req);
+  if (!a || !['user', 'admin'].includes(a.type)) fail(401, 'Please log in');
+  const ep = str((body.subscription || {}).endpoint, 600);
+  if (!/^https:\/\//.test(ep)) fail(400, 'Invalid subscription');
+  const owner = a.type === 'admin' ? 'admin' : 'u:' + a.id;
+  let sub = db.push.find(s => s.endpoint === ep);
+  if (sub) sub.owner = owner; else { db.push.push({ id: uid(5), owner, endpoint: ep, pending: [], at: now() }); }
+  const mine = db.push.filter(s => s.owner === owner);
+  if (mine.length > 6) db.push = db.push.filter(s => s.owner !== owner || mine.slice(-6).includes(s));
+  save(); return { ok: true };
+});
+route('POST', '/api/push/unsubscribe', ({ body }) => { db.push = db.push.filter(s => s.endpoint !== body.endpoint); save(); return { ok: true }; });
+route('POST', '/api/push/pending', ({ body, ip }) => {
+  if (limited(ip, 'pushp', 120, 600000)) fail(429, 'Too many requests');
+  const sub = db.push.find(s => s.endpoint === body.endpoint);
+  if (!sub) return { messages: [] };
+  const messages = sub.pending || []; sub.pending = []; save();
+  return { messages };
+});
+
+// ---------- delivery quote, rider location, live tracking ----------
+route('GET', '/api/quote', ({ query }) => {
+  const v = db.vendors.find(v => v.id === query.vendorId);
+  if (!v) fail(404, 'Shop not found');
+  const q = quoteFor(v, readCoords({ lat: query.lat, lng: query.lng }));
+  return { deliveryFee: q.fee, km: q.km, needLocation: !!q.needLocation };
+});
+route('POST', '/api/rider/location', ({ auth, body }) => {
+  const r = db.riders.find(r => r.id === auth.id);
+  const c = readCoords(body);
+  if (!r || !c) fail(400, 'Invalid location');
+  r.lat = c.lat; r.lng = c.lng; r.locAt = now();
+  return { ok: true };
+}, 'rider');
+route('GET', '/api/user/orders/:code/track', ({ auth, params }) => {
+  const o = db.orders.find(o => o.code === params.code.toUpperCase() && o.userId === auth.id);
+  if (!o) fail(404, 'Order not found');
+  const v = db.vendors.find(v => v.id === o.vendorId) || {};
+  const r = o.riderId && ['accepted', 'ready', 'picked_up'].includes(o.status) ? db.riders.find(r => r.id === o.riderId) : null;
+  const shop = validCoord(v.lat, v.lng) ? { lat: v.lat, lng: v.lng } : null;
+  const dest = o.buyer && validCoord(o.buyer.lat, o.buyer.lng) ? { lat: o.buyer.lat, lng: o.buyer.lng } : null;
+  const rc = r && validCoord(r.lat, r.lng) ? { lat: r.lat, lng: r.lng } : null;
+  let etaMin = null;
+  const target = o.status === 'picked_up' ? dest : shop;
+  if (rc && target) etaMin = Math.max(1, Math.round(haversine(rc, target) * 1.3 / 25 * 60));
+  return { code: o.code, status: o.status, method: o.method, shopName: v.name, shop, dest, etaMin,
+    rider: r ? { name: r.name, phone: r.phone, vehicle: r.vehicle || '', loc: rc, at: r.locAt || null } : null };
+}, 'user');
+
+// ---------- support chat ----------
+const sha = s => crypto.createHash('sha256').update(String(s)).digest('hex');
+route('GET', '/api/support', ({ auth, query }) => {
+  const msgs = db.support.filter(m => m.userId === auth.id);
+  const unread = msgs.filter(m => m.from === 'admin' && !m.seen).length;
+  if (query.open === '1') { msgs.forEach(m => { if (m.from === 'admin') m.seen = true; }); if (unread) save(); }
+  return { messages: msgs.slice(-100), unread: query.open === '1' ? 0 : unread };
+}, 'user');
+route('POST', '/api/support', ({ auth, body }) => {
+  if (limited(auth.id, 'sup', 30, 600000)) fail(429, 'Slow down a little');
+  const text = str(body.text, 500);
+  if (!text) fail(400, 'Type a message');
+  const u = db.users.find(u => u.id === auth.id);
+  db.support.push({ id: uid(5), userId: auth.id, from: 'user', text, at: now(), seen: false });
+  if (db.support.length > 5000) db.support = db.support.slice(-4000);
+  save();
+  notify('admin', 'Support message', `${u.name}: ${text.slice(0, 80)}`, '/admin');
+  return { ok: true };
+}, 'user');
+route('GET', '/api/admin/support', () => {
+  const by = {};
+  db.support.forEach(m => { const c = (by[m.userId] ||= { userId: m.userId, last: null, unread: 0 }); c.last = m; if (m.from === 'user' && !m.seen) c.unread++; });
+  return { chats: Object.values(by).map(c => { const u = db.users.find(u => u.id === c.userId) || {}; return { ...c, name: u.name, phone: u.phone, isVendor: !!u.vendorId, isRider: !!u.riderId }; }).sort((a, b) => b.last.at.localeCompare(a.last.at)) };
+}, 'admin');
+route('GET', '/api/admin/support/:userId', ({ params }) => {
+  const msgs = db.support.filter(m => m.userId === params.userId);
+  msgs.forEach(m => { if (m.from === 'user') m.seen = true; }); save();
+  const u = db.users.find(u => u.id === params.userId) || {};
+  return { user: { name: u.name, phone: u.phone, email: u.email }, messages: msgs.slice(-200) };
+}, 'admin');
+route('POST', '/api/admin/support/:userId', ({ params, body }) => {
+  const u = db.users.find(u => u.id === params.userId);
+  const text = str(body.text, 500);
+  if (!u || !text) fail(400, 'Type a message');
+  db.support.push({ id: uid(5), userId: u.id, from: 'admin', text, at: now(), seen: false });
+  save();
+  notify('u:' + u.id, 'Support replied', text.slice(0, 100), '/');
+  return { ok: true };
+}, 'admin');
+
+// ---------- forgot password (no email needed: you give the person a one-time code) ----------
+route('POST', '/api/user/forgot', ({ body, ip }) => {
+  if (limited(ip, 'forgot', 8, 600000)) fail(429, 'Too many attempts, try again later');
+  const id = str(body.login, 120).toLowerCase();
+  const u = db.users.find(u => u.email === id || (id.replace(/\D/g, '').length >= 10 && normPhone(u.phone) === normPhone(id)));
+  if (u) { u.resetRequestedAt = now(); u.resetDoneAt = null; save(); notify('admin', 'Password reset request', `${u.name} (${u.phone}) forgot their password.`, '/admin'); }
+  return { ok: true };
+});
+route('POST', '/api/user/reset', ({ body, ip }) => {
+  if (limited(ip, 'reset', 10, 600000)) fail(429, 'Too many attempts, try again later');
+  const id = str(body.login, 120).toLowerCase(), password = String(body.password || '');
+  const u = db.users.find(u => u.email === id || (id.replace(/\D/g, '').length >= 10 && normPhone(u.phone) === normPhone(id)));
+  if (password.length < 6) fail(400, 'Password must be at least 6 characters');
+  const bad = () => fail(400, 'That code is wrong or has expired. Ask support for a new one.');
+  if (!u || !u.resetHash || Date.now() > u.resetExp) bad();
+  if ((u.resetTries = (u.resetTries || 0) + 1) > 5) { u.resetHash = null; save(); bad(); }
+  if (sha(String(body.code || '').trim()) !== u.resetHash) { save(); bad(); }
+  u.passHash = hashPw(password); u.resetHash = null; u.resetTries = 0; u.resetDoneAt = now();
+  Object.keys(db.sessions).forEach(t => { if (db.sessions[t].type === 'user' && db.sessions[t].id === u.id) delete db.sessions[t]; });
+  save();
+  return { ok: true };
+});
+route('GET', '/api/admin/users', () => ({ users: db.users.map(u => ({ id: u.id, name: u.name, email: u.email, phone: u.phone, isVendor: !!u.vendorId, isRider: !!u.riderId, createdAt: u.createdAt, resetRequestedAt: u.resetDoneAt ? null : u.resetRequestedAt || null })).sort((a, b) => (b.resetRequestedAt || '').localeCompare(a.resetRequestedAt || '') || b.createdAt.localeCompare(a.createdAt)).slice(0, 500) }), 'admin');
+route('POST', '/api/admin/users/:id/reset', ({ params }) => {
+  const u = db.users.find(u => u.id === params.id);
+  if (!u) fail(404, 'User not found');
+  const code = String(crypto.randomInt(100000, 1000000));
+  u.resetHash = sha(code); u.resetExp = Date.now() + 24 * 3600e3; u.resetTries = 0;
+  save();
+  return { code, name: u.name, phone: u.phone };
+}, 'admin');
+
 // ---------- server ----------
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.ico': 'image/x-icon' };
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json' };
 const PAGES = { '/': 'index.html', '/vendor': 'vendor.html', '/admin': 'admin.html', '/rider': 'rider.html' };
 const escHtml = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -689,6 +938,8 @@ loadDb().then(() => {
   db.ledger = db.ledger || [];
   db.settings = db.settings || {};
   db.users = db.users || [];
+  db.support = db.support || [];
+  db.push = db.push || [];
   // Older shops and riders get a login account automatically, with the same password.
   let migrated = false;
   for (const v of db.vendors) if (v.passHash && !db.users.some(u => u.vendorId === v.id)) {

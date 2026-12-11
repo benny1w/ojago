@@ -5,13 +5,36 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Admin</title>
 <link rel="stylesheet" href="/style.css">
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#ff5a1f">
+<link rel="apple-touch-icon" href="/icons/icon-192.png">
 </head>
 <body>
 <header class="top"><a href="/" class="logo">← Store</a><b style="flex:1">Admin</b><button class="btn ghost sm hidden" id="logout">Log out</button></header>
 <div class="wrap" id="app"></div>
 <script src="/app.js"></script>
 <script>
-let token = localStorage.getItem('atoken'), tab = 'overview';
+const TABS = ['overview', 'orders', 'payouts', 'vendors', 'riders', 'users', 'support', 'products', 'settings'];
+let token = localStorage.getItem('atoken'), tab = 'overview', B = {}, pollT = null;
+const cnt = x => ({ orders: B.awaitingConfirm, vendors: B.pendingVendors, riders: B.pendingRiders, users: B.resetRequests, support: B.supportUnread })[x] || 0;
+const tabLabel = x => x[0].toUpperCase() + x.slice(1) + (cnt(x) ? ` <span class="badge" style="background:#d93a3a;color:#fff">${cnt(x)}</span>` : '');
+// Checks for new work every 10 seconds and beeps when something needs you.
+async function watch() {
+  try {
+    const { stats: s } = await A('/api/admin/overview');
+    const was = B, msgs = [];
+    if (was.awaitingConfirm !== undefined) {
+      if (s.awaitingConfirm > was.awaitingConfirm) msgs.push('A buyer says they paid. Confirm it.');
+      if (s.supportUnread > was.supportUnread) msgs.push('New support message');
+      if (s.pendingVendors > was.pendingVendors) msgs.push('New vendor waiting for approval');
+      if (s.pendingRiders > was.pendingRiders) msgs.push('New rider waiting for approval');
+      if (s.resetRequests > was.resetRequests) msgs.push('Password reset request');
+    }
+    B = s;
+    $$('.tabs button').forEach(b => { b.innerHTML = tabLabel(b.dataset.t); });
+    if (msgs.length) beepAlert(msgs[0]);
+  } catch {}
+}
 const app = $('#app'), A = (u, o = {}) => api(u, { ...o, token });
 
 function loginView() {
@@ -22,23 +45,33 @@ function loginView() {
     catch (e) { toast(e.message, true); }
   };
 }
-$('#logout').onclick = () => { localStorage.removeItem('atoken'); token = null; loginView(); };
+$('#logout').onclick = () => { pushDrop(token); localStorage.removeItem('atoken'); token = null; clearInterval(pollT); loginView(); };
 
 async function boot() {
   if (!token) return loginView();
   try { await A('/api/admin/overview'); } catch { token = null; localStorage.removeItem('atoken'); return loginView(); }
   $('#logout').classList.remove('hidden');
+  pushStart(token);
+  await watch(); clearInterval(pollT); pollT = setInterval(watch, 10000);
   show(tab);
 }
+let chatT = null;
 async function show(t) {
-  tab = t;
-  app.innerHTML = `<div class="tabs">${['overview', 'orders', 'payouts', 'vendors', 'riders', 'products', 'settings'].map(x => `<button data-t="${x}" class="${x === t ? 'on' : ''}">${x[0].toUpperCase() + x.slice(1)}</button>`).join('')}</div><div id="body"></div>`;
+  tab = t; clearInterval(chatT);
+  app.innerHTML = `<div class="tabs">${TABS.map(x => `<button data-t="${x}" class="${x === t ? 'on' : ''}">${tabLabel(x)}</button>`).join('')}</div><div id="body"></div>`;
   $$('.tabs button').forEach(b => b.onclick = () => show(b.dataset.t));
-  try { await ({ overview, vendors, products, orders, payouts, riders, settings })[t](); } catch (e) { toast(e.message, true); }
+  try { await ({ overview, vendors, products, orders, payouts, riders, users, support, settings })[t](); } catch (e) { toast(e.message, true); }
 }
 
+function barChart(days, key, fmt) {
+  const max = Math.max(1, ...days.map(d => d[key])), W = 560, H = 150, bw = W / days.length;
+  return `<svg viewBox="0 0 ${W} ${H + 24}" style="width:100%;height:auto" role="img" aria-label="Bar chart">
+    ${days.map((d, i) => { const h = Math.round(d[key] / max * H), x = i * bw; return `<g><rect x="${x + 4}" y="${H - h}" width="${bw - 8}" height="${Math.max(h, 1)}" rx="3" fill="#ff5a1f" opacity="${d[key] ? 1 : .25}"><title>${d.day}: ${fmt(d[key])}</title></rect>
+      ${d[key] ? `<text x="${x + bw / 2}" y="${H - h - 4}" font-size="10" text-anchor="middle" fill="currentColor">${key === 'sales' ? (d[key] >= 1000 ? Math.round(d[key] / 1000) + 'k' : d[key]) : d[key]}</text>` : ''}
+      <text x="${x + bw / 2}" y="${H + 14}" font-size="9" text-anchor="middle" fill="currentColor" opacity=".6">${d.day.slice(8)}</text></g>`; }).join('')}</svg>`;
+}
 async function overview() {
-  const { stats: s, sources } = await A('/api/admin/overview');
+  const { stats: s, sources, daily, topShops } = await A('/api/admin/overview');
   $('#body').innerHTML = `${s.awaitingConfirm ? `<div class="note"><b>${s.awaitingConfirm} order${s.awaitingConfirm > 1 ? 's' : ''}</b> where the buyer says they paid. Check your bank, then confirm in the Orders tab.</div>` : ''}
     ${s.pendingRiders ? `<div class="note"><b>${s.pendingRiders} rider${s.pendingRiders > 1 ? 's' : ''}</b> waiting for approval (Riders tab).</div>` : ''}
     <div class="stats">
@@ -46,6 +79,10 @@ async function overview() {
     <div class="stat"><b>${s.riders}</b>Riders</div><div class="stat"><b>${s.products}</b>Products</div><div class="stat"><b>${s.orders}</b>Orders</div>
     <div class="stat"><b>${naira(s.serviceFees)}</b>Service fees earned</div><div class="stat"><b>${naira(s.sales)}</b>Shop sales (finished)</div>
     <div class="stat"><b>${naira(s.owedVendors)}</b>You owe vendors</div><div class="stat"><b>${naira(s.owedRiders)}</b>You owe riders</div></div>
+    <div class="box"><h3 style="margin-top:0">Orders, last 14 days</h3>${barChart(daily, 'orders', n => n)}</div>
+    <div class="box"><h3 style="margin-top:0">Money paid in, last 14 days</h3>${barChart(daily, 'sales', naira)}</div>
+    <div class="box"><h3 style="margin-top:0">Best shops</h3><div class="scroll"><table><tr><th>#</th><th>Shop</th><th>Finished orders</th><th>Sales</th><th>Your service fees</th></tr>
+    ${topShops.map((t, i) => `<tr><td>${i + 1}</td><td>${esc(t.name)}</td><td>${t.orders}</td><td>${naira(t.sales)}</td><td>${naira(t.serviceFees)}</td></tr>`).join('') || '<tr><td colspan="5">No finished orders yet</td></tr>'}</table></div></div>
     <div class="box"><h3 style="margin-top:0">Ad traffic by source</h3><p class="mut">Add <code>?src=facebook</code> (or tiktok, instagram, google…) to any link you advertise.</p>
     <div class="scroll"><table><tr><th>Source</th><th>Visits</th><th>Orders</th><th>Conversion</th></tr>
     ${Object.entries(sources).sort((a, b) => b[1].visits - a[1].visits).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v.visits}</td><td>${v.orders}</td><td>${v.visits ? (v.orders / v.visits * 100).toFixed(1) + '%' : '-'}</td></tr>`).join('') || '<tr><td colspan="4">No traffic yet</td></tr>'}</table></div></div>`;
@@ -98,7 +135,7 @@ async function payouts() {
 }
 
 async function settings() {
-  const { deliveryFee, serviceFeePercent, platformBank: pb } = await A('/api/admin/settings');
+  const { deliveryFee, perKm, supportWhatsapp, serviceFeePercent, platformBank: pb } = await A('/api/admin/settings');
   $('#body').innerHTML = `<div class="box"><h3 style="margin-top:0">Where buyers pay you</h3>
     <p class="mut">Buyers transfer the full order total to this account. Nobody can place an order until this is filled in.</p>
     <label>Bank name</label><input id="pbn" value="${esc(pb.bankName)}"><div class="two"><div><label>Account number</label><input id="pan" value="${esc(pb.accountNumber)}"></div><div><label>Account name</label><input id="pac" value="${esc(pb.accountName)}"></div></div>
@@ -107,10 +144,18 @@ async function settings() {
     <p class="mut">Your cut, shown to buyers as its own line at checkout. Vendors still get the full price of their items. New orders use the new percent straight away.</p>
     <label for="pct">Percent of the items subtotal</label><input id="pct" type="number" min="0" max="50" step="0.5" value="${esc(serviceFeePercent)}">
     <button class="btn" id="savepct" style="margin-top:12px">Save service fee</button></div>
-    <div class="box"><h3 style="margin-top:0">Delivery fee</h3>
+    <div class="box"><h3 style="margin-top:0">Base delivery fee</h3>
     <p class="mut">A flat fee per delivery order, paid out to the rider. Pickup orders pay no delivery fee. Orders already placed keep the fee they were placed with.</p>
     <label for="fee">Fee in naira</label><input id="fee" type="number" min="0" step="1" value="${esc(deliveryFee)}">
     <button class="btn" id="savefee" style="margin-top:12px">Save delivery fee</button></div>
+    <div class="box"><h3 style="margin-top:0">Price per kilometre</h3>
+    <p class="mut">Each delivery costs <b>base fee + price per km × distance</b>, rounded up to the next ₦50. Distance is shop to buyer, measured from their saved locations. If a shop has no saved location, only the base fee is charged. Set 0 for a flat fee.</p>
+    <label for="perkm">Naira per km</label><input id="perkm" type="number" min="0" step="10" value="${esc(perKm)}">
+    <button class="btn" id="savekm" style="margin-top:12px">Save price per km</button></div>
+    <div class="box"><h3 style="margin-top:0">Support WhatsApp number</h3>
+    <p class="mut">Shown on the forgot-password screen so people can message you for their reset code.</p>
+    <label for="swa">WhatsApp number</label><input id="swa" type="tel" value="${esc(supportWhatsapp)}" placeholder="e.g. 08012345678">
+    <button class="btn" id="savewa" style="margin-top:12px">Save number</button></div>
     <div class="box" style="border-color:var(--bad)"><h3 style="margin-top:0">Delete all test data</h3>
     <p class="mut">Removes every account, shop, rider, product, order and payout record. Your settings (bank account, service fee, delivery fee) stay. This cannot be undone.</p>
     <label>Type DELETE to confirm</label><input id="rst" autocomplete="off"><button class="btn red" id="reset" style="margin-top:12px">Delete everything</button></div>`;
@@ -118,7 +163,53 @@ async function settings() {
   const save = async (body, msg) => { try { await A('/api/admin/settings', { method: 'POST', body }); toast(msg); } catch (e) { toast(e.message, true); } };
   $('#savebank').onclick = () => save({ platformBank: { bankName: $('#pbn').value, accountNumber: $('#pan').value, accountName: $('#pac').value } }, 'Account saved');
   $('#savepct').onclick = () => save({ serviceFeePercent: $('#pct').value }, 'Service fee saved');
+  $('#savekm').onclick = () => save({ perKm: $('#perkm').value }, 'Price per km saved');
+  $('#savewa').onclick = () => save({ supportWhatsapp: $('#swa').value }, 'Number saved');
   $('#savefee').onclick = () => save({ deliveryFee: $('#fee').value }, 'Delivery fee saved');
+}
+
+async function users() {
+  const { users: us } = await A('/api/admin/users');
+  $('#body').innerHTML = `<p class="mut">Everyone who has an account. If someone forgot their password, tap <b>Create reset code</b>, then send them the 6-digit code on WhatsApp. It works once and lasts 24 hours.</p>
+    <input id="uq" placeholder="Search name, email or phone" style="margin-bottom:10px"><div id="ul"></div>`;
+  const draw = () => {
+    const q = $('#uq').value.toLowerCase();
+    $('#ul').innerHTML = us.filter(u => !q || [u.name, u.email, u.phone].join(' ').toLowerCase().includes(q)).map(u => `<div class="box"><div class="row"><b>${esc(u.name)}</b><span>${u.isVendor ? '<span class="badge">Vendor</span> ' : ''}${u.isRider ? '<span class="badge">Rider</span>' : ''}</span></div>
+      <div class="mut">${esc(u.email || '')} · ${esc(u.phone)}</div>
+      ${u.resetRequestedAt ? '<div class="note" style="margin:6px 0">Asked to reset their password.</div>' : ''}
+      <button class="btn ${u.resetRequestedAt ? 'green' : 'ghost'} sm" data-r="${u.id}">Create reset code</button><div id="rc-${u.id}"></div></div>`).join('') || '<div class="empty">No accounts found.</div>';
+    $$('[data-r]').forEach(b => b.onclick = async () => {
+      try { const d = await A(`/api/admin/users/${b.dataset.r}/reset`, { method: 'POST' });
+        $('#rc-' + b.dataset.r).innerHTML = `<div class="note">Code for <b>${esc(d.name)}</b>: <b style="font-size:1.3rem;letter-spacing:2px">${esc(d.code)}</b><br><a target="_blank" rel="noopener" href="${esc(waLink(d.phone, 'Your OjaGo password reset code is ' + d.code + '. Open the site, tap Log in, then Forgot password, and enter it with your new password.'))}">Send on WhatsApp</a></div>`;
+      } catch (e) { toast(e.message, true); }
+    });
+  };
+  $('#uq').oninput = draw; draw();
+}
+
+async function support() {
+  const { chats } = await A('/api/admin/support');
+  $('#body').innerHTML = `<div id="clist">${chats.length ? chats.map(c => `<div class="box" data-u="${c.userId}" style="cursor:pointer"><div class="row"><b>${esc(c.name || 'Unknown')}</b>${c.unread ? `<span class="badge" style="background:#d93a3a;color:#fff">${c.unread} new</span>` : ''}</div>
+    <div class="mut">${esc(c.phone || '')}${c.isVendor ? ' · Vendor' : ''}${c.isRider ? ' · Rider' : ''}</div><div>${esc(c.last.text.slice(0, 90))}</div></div>`).join('') : '<div class="empty">No messages yet.</div>'}</div><div id="chat"></div>`;
+  $$('[data-u]').forEach(b => b.onclick = () => openChat(b.dataset.u));
+}
+async function openChat(uid) {
+  $('#clist').classList.add('hidden');
+  $('#chat').innerHTML = `<button class="btn ghost sm" id="cb">← All chats</button><h3 id="ct"></h3>
+    <div id="cm" style="display:flex;flex-direction:column;gap:6px;max-height:50vh;overflow:auto;padding:6px 0"></div>
+    <form id="cf" class="row" style="gap:8px;margin-top:8px"><input id="ci" maxlength="500" placeholder="Reply…" autocomplete="off" style="flex:1;margin:0"><button class="btn">Send</button></form>`;
+  $('#cb').onclick = () => show('support');
+  let sig = '';
+  const load = async () => {
+    try {
+      const d = await A('/api/admin/support/' + uid);
+      $('#ct').textContent = d.user.name + ' · ' + (d.user.phone || '');
+      const s2 = d.messages.map(m => m.id).join(); if (s2 === sig) return; sig = s2;
+      const box = $('#cm'); box.innerHTML = d.messages.map(m => `<div style="max-width:80%;padding:8px 11px;border-radius:12px;white-space:pre-wrap;word-break:break-word;${m.from === 'admin' ? 'align-self:flex-end;background:#ff5a1f;color:#fff' : 'align-self:flex-start;background:#eee'}">${esc(m.text)}</div>`).join(''); box.scrollTop = box.scrollHeight;
+    } catch {}
+  };
+  $('#cf').onsubmit = async e => { e.preventDefault(); const t = $('#ci').value.trim(); if (!t) return; $('#ci').value = ''; try { await A('/api/admin/support/' + uid, { method: 'POST', body: { text: t } }); load(); } catch (er) { toast(er.message, true); } };
+  await load(); clearInterval(chatT); chatT = setInterval(load, 6000);
 }
 
 async function riders() {
