@@ -524,6 +524,14 @@ route('POST', '/api/admin/settings', ({ body }) => {
   return { deliveryFee: getFee(), serviceFeePercent: getPct(), platformBank: getBank() };
 }, 'admin');
 
+route('POST', '/api/admin/reset', ({ req, body }) => {
+  if (body.confirm !== 'DELETE') fail(400, 'Type DELETE to confirm');
+  const keep = req.headers['x-token'], me = db.sessions[keep];
+  db.users = []; db.vendors = []; db.products = []; db.orders = []; db.riders = []; db.ledger = []; db.visits = {};
+  db.sessions = me ? { [keep]: me } : {};
+  save();
+  return { ok: true };
+}, 'admin');
 route('GET', '/api/admin/riders', () => ({ riders: db.riders.map(r => ({ ...riderSelf(r), owed: balance('rider', r.id).owed })) }), 'admin');
 route('POST', '/api/admin/riders/:id', ({ params, body }) => {
   const r = db.riders.find(r => r.id === params.id);

@@ -110,7 +110,11 @@ async function settings() {
     <div class="box"><h3 style="margin-top:0">Delivery fee</h3>
     <p class="mut">A flat fee per delivery order, paid out to the rider. Pickup orders pay no delivery fee. Orders already placed keep the fee they were placed with.</p>
     <label for="fee">Fee in naira</label><input id="fee" type="number" min="0" step="1" value="${esc(deliveryFee)}">
-    <button class="btn" id="savefee" style="margin-top:12px">Save delivery fee</button></div>`;
+    <button class="btn" id="savefee" style="margin-top:12px">Save delivery fee</button></div>
+    <div class="box" style="border-color:var(--bad)"><h3 style="margin-top:0">Delete all test data</h3>
+    <p class="mut">Removes every account, shop, rider, product, order and payout record. Your settings (bank account, service fee, delivery fee) stay. This cannot be undone.</p>
+    <label>Type DELETE to confirm</label><input id="rst" autocomplete="off"><button class="btn red" id="reset" style="margin-top:12px">Delete everything</button></div>`;
+  $('#reset').onclick = async () => { try { await A('/api/admin/reset', { method: 'POST', body: { confirm: $('#rst').value } }); toast('All test data deleted. Fresh start.'); $('#rst').value = ''; } catch (e) { toast(e.message, true); } };
   const save = async (body, msg) => { try { await A('/api/admin/settings', { method: 'POST', body }); toast(msg); } catch (e) { toast(e.message, true); } };
   $('#savebank').onclick = () => save({ platformBank: { bankName: $('#pbn').value, accountNumber: $('#pan').value, accountName: $('#pac').value } }, 'Account saved');
   $('#savepct').onclick = () => save({ serviceFeePercent: $('#pct').value }, 'Service fee saved');

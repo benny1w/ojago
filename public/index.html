@@ -14,7 +14,8 @@
   <button class="btn ghost" id="acctBtn">Log in</button>
   <button class="btn" id="cartBtn">🛒 <span id="cartCount">0</span></button>
 </header>
-<section class="hero">
+<div id="gate" class="wrap hidden" style="max-width:440px;margin:0 auto"><h1 id="gtitle" style="margin:28px 0 6px">Welcome</h1><p class="mut" style="margin-top:0">Create an account or log in to see what is on sale and order.</p><div class="box" id="gbox"></div></div>
+<section class="hero" id="heroSec">
   <h1>Shop from trusted local vendors</h1>
   <p>Order from local shops. Get it delivered to your door, or pick it up yourself.</p>
   <a href="/vendor">Sell on our platform →</a> &nbsp; <a href="/rider">Deliver with us →</a>
@@ -177,20 +178,27 @@ async function openAccount() {
       ${o.pickupAddress && !['cancelled', 'completed'].includes(o.status) ? `<div class="mut">Collect from: <b>${esc(o.pickupAddress)}</b></div>` : ''}
       ${o.rider ? `<div class="mut">Rider: <b>${esc(o.rider.name)}</b> · <a href="tel:${esc(o.rider.phone)}">${esc(o.rider.phone)}</a></div>` : ''}
       <div class="mut" style="margin-top:6px">${o.history.map(h => `${esc(STATUS[h.status] || h.status)} — ${new Date(h.at).toLocaleString()}`).join('<br>')}</div></div>`).join('') : '<div class="empty">No orders yet.</div>'}`);
-  $('#lo').onclick = () => { setToken(null); setMe(null); closeModal(); toast('Logged out'); };
+  $('#lo').onclick = () => { setToken(null); setMe(null); closeModal(); showStore(false); };
   $$('[data-pay]').forEach(b => b.onclick = () => showPay(orders.orders.find(o => o.code === b.dataset.pay)));
 }
 
 $('#cartBtn').onclick = openCart;
-$('#acctBtn').onclick = openAccount;
+$('#acctBtn').onclick = () => { if (!getToken()) return $('#gate').scrollIntoView(); openAccount(); };
 let qt; $('#q').oninput = e => { clearTimeout(qt); qt = setTimeout(() => { query = e.target.value.trim(); loadProducts(); }, 250); };
 addEventListener('popstate', () => { if (location.pathname.startsWith('/p/')) openProduct(location.pathname.slice(3)); else $('#modal').classList.add('hidden'); });
 
+function showStore(on) {
+  ['heroSec', 'cats', 'grid'].forEach(id => $('#' + id).classList.toggle('hidden', !on));
+  $('#q').classList.toggle('hidden', !on); $('#cartBtn').classList.toggle('hidden', !on);
+  $('#gate').classList.toggle('hidden', on);
+  if (!on) renderAuth($('#gbox'), async u => { setMe(u); showStore(true); await loadProducts(); if (location.pathname.startsWith('/p/')) openProduct(location.pathname.slice(3)); }, { mode: 'signup' });
+}
 (async () => {
   saveCart();
   try { CONFIG = await api('/api/config'); $('#logo').textContent = CONFIG.siteName; if (!document.title || document.title === 'OjaGo') document.title = CONFIG.siteName; } catch {}
   if (!sessionStorage.getItem('tracked')) { sessionStorage.setItem('tracked', '1'); api('/api/track', { method: 'POST', body: { src: SRC() } }).catch(() => {}); }
   if (getToken()) { try { setMe((await api('/api/user/me', { token: getToken() })).user); } catch (e) { if (e.status === 401) setToken(null); } }
+  if (!getToken()) { showStore(false); return; }
   await loadProducts();
   if (location.pathname.startsWith('/p/')) openProduct(location.pathname.slice(3));
 })();
