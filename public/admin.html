@@ -32,17 +32,20 @@ async function boot() {
 }
 async function show(t) {
   tab = t;
-  app.innerHTML = `<div class="tabs">${['overview', 'vendors', 'products', 'orders', 'riders', 'settings'].map(x => `<button data-t="${x}" class="${x === t ? 'on' : ''}">${x[0].toUpperCase() + x.slice(1)}</button>`).join('')}</div><div id="body"></div>`;
+  app.innerHTML = `<div class="tabs">${['overview', 'orders', 'payouts', 'vendors', 'riders', 'products', 'settings'].map(x => `<button data-t="${x}" class="${x === t ? 'on' : ''}">${x[0].toUpperCase() + x.slice(1)}</button>`).join('')}</div><div id="body"></div>`;
   $$('.tabs button').forEach(b => b.onclick = () => show(b.dataset.t));
-  try { await ({ overview, vendors, products, orders, riders, settings })[t](); } catch (e) { toast(e.message, true); }
+  try { await ({ overview, vendors, products, orders, payouts, riders, settings })[t](); } catch (e) { toast(e.message, true); }
 }
 
 async function overview() {
   const { stats: s, sources } = await A('/api/admin/overview');
-  $('#body').innerHTML = `<div class="stats">
+  $('#body').innerHTML = `${s.awaitingConfirm ? `<div class="note"><b>${s.awaitingConfirm} order${s.awaitingConfirm > 1 ? 's' : ''}</b> where the buyer says they paid. Check your bank, then confirm in the Orders tab.</div>` : ''}
+    ${s.pendingRiders ? `<div class="note"><b>${s.pendingRiders} rider${s.pendingRiders > 1 ? 's' : ''}</b> waiting for approval (Riders tab).</div>` : ''}
+    <div class="stats">
     <div class="stat"><b>${s.vendors}</b>Vendors${s.pendingVendors ? ` (${s.pendingVendors} pending)` : ''}</div>
-    <div class="stat"><b>${s.products}</b>Products</div><div class="stat"><b>${s.orders}</b>Orders</div><div class="stat"><b>${s.delivered}</b>Delivered</div>
-    <div class="stat"><b>${naira(s.sales)}</b>Delivered sales</div><div class="stat"><b>${naira(s.deliveryFees)}</b>Delivery fees</div></div>
+    <div class="stat"><b>${s.riders}</b>Riders</div><div class="stat"><b>${s.products}</b>Products</div><div class="stat"><b>${s.orders}</b>Orders</div>
+    <div class="stat"><b>${naira(s.serviceFees)}</b>Service fees earned</div><div class="stat"><b>${naira(s.sales)}</b>Shop sales (finished)</div>
+    <div class="stat"><b>${naira(s.owedVendors)}</b>You owe vendors</div><div class="stat"><b>${naira(s.owedRiders)}</b>You owe riders</div></div>
     <div class="box"><h3 style="margin-top:0">Ad traffic by source</h3><p class="mut">Add <code>?src=facebook</code> (or tiktok, instagram, google…) to any link you advertise.</p>
     <div class="scroll"><table><tr><th>Source</th><th>Visits</th><th>Orders</th><th>Conversion</th></tr>
     ${Object.entries(sources).sort((a, b) => b[1].visits - a[1].visits).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v.visits}</td><td>${v.orders}</td><td>${v.visits ? (v.orders / v.visits * 100).toFixed(1) + '%' : '-'}</td></tr>`).join('') || '<tr><td colspan="4">No traffic yet</td></tr>'}</table></div></div>`;
@@ -70,34 +73,59 @@ async function products() {
 }
 
 async function orders() {
-  const [{ orders: list }, { riders: rs }] = await Promise.all([A('/api/admin/orders'), A('/api/admin/riders')]);
-  $('#body').innerHTML = list.length ? list.map(o => `<div class="box"><div class="row"><b>#${esc(o.code)} · ${esc(o.vendor.name)}</b>${badge(o.status)}</div>
-    <div>${o.items.map(i => `${i.qty}× ${esc(i.name)}`).join(', ')} — <b>${naira(o.subtotal)}</b> + ${naira(o.deliveryFee)} delivery</div>
-    <div class="mut">Pickup: ${esc(o.vendor.address)} (${esc(o.vendor.phone)})<br>Deliver to: ${esc(o.buyer.name)}, ${esc(o.buyer.phone)}, ${esc(o.buyer.address)}<br>Source: ${esc(o.src)}${o.rider ? ` · Rider: ${esc(o.rider.name)}` : ''}</div>
-    ${['paid', 'ready', 'assigned'].includes(o.status) ? `<div class="row" style="margin-top:8px"><select data-r="${o.id}"><option value="">Assign rider…</option>${rs.map(r => `<option value="${r.id}" ${o.riderId === r.id ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}</select></div>` : ''}</div>`).join('') : '<div class="empty">No orders yet.</div>';
-  $$('[data-r]').forEach(s => s.onchange = async () => { if (!s.value) return; try { await A(`/api/admin/orders/${s.dataset.r}/assign`, { method: 'POST', body: { riderId: s.value } }); toast('Rider assigned'); orders(); } catch (e) { toast(e.message, true); } });
+  const { orders: list } = await A('/api/admin/orders');
+  const todo = list.filter(o => o.status === 'awaiting_payment' && o.buyerPaid);
+  $('#body').innerHTML = (list.length ? [...todo, ...list.filter(o => !todo.includes(o))].map(o => `<div class="box"><div class="row"><b>#${esc(o.code)} · ${esc(o.vendor.name)}</b>${badge(o.status)}</div>
+    <div><span class="badge">${o.method === 'pickup' ? 'Pickup' : 'Delivery'}</span> ${o.items.map(i => `${i.qty}× ${esc(i.name)}`).join(', ')}</div>
+    <div style="margin:6px 0"><b>Buyer pays ${naira(o.total)}</b> <span class="mut">= items ${naira(o.subtotal)} + service ${naira(o.serviceFee)}${o.method === 'delivery' ? ` + delivery ${naira(o.deliveryFee)}` : ''}</span></div>
+    <div class="mut">Buyer: ${esc(o.buyer.name)}, ${esc(o.buyer.phone)}${o.method === 'delivery' ? ', ' + esc(o.buyer.address) : ''}<br>Shop: ${esc(o.vendor.address)} (${esc(o.vendor.phone)})<br>Source: ${esc(o.src)}${o.rider ? ` · Rider: ${esc(o.rider.name)}` : ''}${o.note ? `<br>Note: ${esc(o.note)}` : ''}</div>
+    ${o.status === 'awaiting_payment' ? `<div class="${o.buyerPaid ? 'note' : 'mut'}" style="margin:8px 0">${o.buyerPaid ? '<b>Buyer says they have paid.</b> Check your bank for ' + naira(o.total) + ' (code ' + esc(o.code) + ').' : 'Waiting for the buyer to pay.'}</div>` : ''}
+    <div class="row" style="justify-content:flex-start;flex-wrap:wrap;margin-top:8px">
+      ${o.status === 'awaiting_payment' ? `<button class="btn green sm" data-c="${o.id}">Confirm payment received</button>` : ''}
+      ${!['delivered', 'completed', 'cancelled', 'picked_up'].includes(o.status) ? `<button class="btn red sm" data-x="${o.id}">Cancel order</button>` : ''}
+    </div></div>`).join('') : '<div class="empty">No orders yet.</div>');
+  $$('[data-c]').forEach(b => b.onclick = async () => { if (!confirm('Only confirm after the money is in your account. Confirm?')) return; try { await A(`/api/admin/orders/${b.dataset.c}/confirm`, { method: 'POST' }); toast('Payment confirmed. The shop has been alerted.'); orders(); } catch (e) { toast(e.message, true); } });
+  $$('[data-x]').forEach(b => b.onclick = async () => { if (!confirm('Cancel this order? If the buyer already paid, you must refund them yourself.')) return; try { await A(`/api/admin/orders/${b.dataset.x}/cancel`, { method: 'POST' }); orders(); } catch (e) { toast(e.message, true); } });
+}
+
+async function payouts() {
+  const { payouts: rows } = await A('/api/admin/payouts');
+  $('#body').innerHTML = `<p class="mut">After an order is finished, the shop is owed the item price and the rider is owed the delivery fee. Send the money from your bank, then tap Mark as paid.</p>` + (rows.length ? rows.map(r => `<div class="box"><div class="row"><b>${esc(r.name)}</b><span class="badge">${r.kind === 'vendor' ? 'Shop' : 'Rider'}</span></div>
+    <div class="mut">${esc(r.bank.bankName)} · <b>${esc(r.bank.accountNumber)}</b> · ${esc(r.bank.accountName)}<br>${esc(r.phone)}</div>
+    <div class="row" style="margin-top:8px"><span>Owed now</span><b style="font-size:1.2rem">${naira(r.owed)}</b></div><div class="mut">Paid so far: ${naira(r.paid)}</div>
+    ${r.owed ? `<button class="btn green sm" style="margin-top:8px" data-k="${r.kind}" data-i="${r.id}" data-o="${r.owed}">Mark ${naira(r.owed)} as paid</button>` : ''}</div>`).join('') : '<div class="empty">Nothing to pay out yet.</div>');
+  $$('[data-k]').forEach(b => b.onclick = async () => { if (!confirm(`Confirm you sent ${naira(b.dataset.o)}?`)) return; try { await A('/api/admin/payouts/pay', { method: 'POST', body: { kind: b.dataset.k, id: b.dataset.i } }); payouts(); } catch (e) { toast(e.message, true); } });
 }
 
 async function settings() {
-  const { deliveryFee } = await A('/api/admin/settings');
-  $('#body').innerHTML = `<div class="box"><h3 style="margin-top:0">Delivery fee</h3>
-    <p class="mut">A flat fee for each vendor's part of an order, paid by the buyer to the rider. New orders use the new amount straight away. Orders already placed keep the fee they were placed with.</p>
+  const { deliveryFee, serviceFeePercent, platformBank: pb } = await A('/api/admin/settings');
+  $('#body').innerHTML = `<div class="box"><h3 style="margin-top:0">Where buyers pay you</h3>
+    <p class="mut">Buyers transfer the full order total to this account. Nobody can place an order until this is filled in.</p>
+    <label>Bank name</label><input id="pbn" value="${esc(pb.bankName)}"><div class="two"><div><label>Account number</label><input id="pan" value="${esc(pb.accountNumber)}"></div><div><label>Account name</label><input id="pac" value="${esc(pb.accountName)}"></div></div>
+    <button class="btn" id="savebank" style="margin-top:12px">Save account</button></div>
+    <div class="box"><h3 style="margin-top:0">Service fee</h3>
+    <p class="mut">Your cut, shown to buyers as its own line at checkout. Vendors still get the full price of their items. New orders use the new percent straight away.</p>
+    <label for="pct">Percent of the items subtotal</label><input id="pct" type="number" min="0" max="50" step="0.5" value="${esc(serviceFeePercent)}">
+    <button class="btn" id="savepct" style="margin-top:12px">Save service fee</button></div>
+    <div class="box"><h3 style="margin-top:0">Delivery fee</h3>
+    <p class="mut">A flat fee per delivery order, paid out to the rider. Pickup orders pay no delivery fee. Orders already placed keep the fee they were placed with.</p>
     <label for="fee">Fee in naira</label><input id="fee" type="number" min="0" step="1" value="${esc(deliveryFee)}">
     <button class="btn" id="savefee" style="margin-top:12px">Save delivery fee</button></div>`;
-  $('#savefee').onclick = async () => {
-    try { const r = await A('/api/admin/settings', { method: 'POST', body: { deliveryFee: $('#fee').value } }); $('#fee').value = r.deliveryFee; toast('Delivery fee saved: ' + naira(r.deliveryFee)); }
-    catch (e) { toast(e.message, true); }
-  };
+  const save = async (body, msg) => { try { await A('/api/admin/settings', { method: 'POST', body }); toast(msg); } catch (e) { toast(e.message, true); } };
+  $('#savebank').onclick = () => save({ platformBank: { bankName: $('#pbn').value, accountNumber: $('#pan').value, accountName: $('#pac').value } }, 'Account saved');
+  $('#savepct').onclick = () => save({ serviceFeePercent: $('#pct').value }, 'Service fee saved');
+  $('#savefee').onclick = () => save({ deliveryFee: $('#fee').value }, 'Delivery fee saved');
 }
 
 async function riders() {
   const { riders: rs } = await A('/api/admin/riders');
-  $('#body').innerHTML = `<div class="box"><h3 style="margin-top:0">Add rider</h3><div class="two"><div><label>Name</label><input id="rn"></div><div><label>Phone</label><input id="rp" type="tel"></div></div><button class="btn" id="ar" style="margin-top:10px">Add rider</button></div>
-    ${rs.map(r => `<div class="box"><div class="row"><b>${esc(r.name)}</b><span class="mut">${esc(r.phone)}</span></div>
-    <div class="row" style="justify-content:flex-start;margin-top:8px"><button class="btn ghost sm" data-c="${r.token}">Copy rider app link</button><button class="btn red sm" data-d="${r.id}">Remove</button></div></div>`).join('') || '<div class="empty">No riders yet. Add one, then send them their link.</div>'}`;
-  $('#ar').onclick = async () => { try { await A('/api/admin/riders', { method: 'POST', body: { name: $('#rn').value, phone: $('#rp').value } }); riders(); } catch (e) { toast(e.message, true); } };
-  $$('[data-c]').forEach(b => b.onclick = () => copyText(location.origin + '/rider?t=' + b.dataset.c));
-  $$('[data-d]').forEach(b => b.onclick = async () => { if (confirm('Remove this rider?')) { await A('/api/admin/riders/' + b.dataset.d, { method: 'DELETE' }); riders(); } });
+  $('#body').innerHTML = `<div class="box"><div class="mut">Riders sign up themselves at <b>${esc(location.origin)}/rider</b>. Approve them here before they can take orders.</div></div>` +
+    (rs.map(r => `<div class="box"><div class="row"><b>${esc(r.name)}</b><span class="badge ${r.suspended ? 's-cancelled' : r.approved === false ? 's-awaiting_payment' : 's-delivered'}">${r.suspended ? 'Suspended' : r.approved === false ? 'Pending' : 'Approved'}</span></div>
+    <div class="mut">${esc(r.phone)}${r.vehicle ? ' · ' + esc(r.vehicle) : ''}${r.area ? ' · ' + esc(r.area) : ''}<br>${r.bank ? esc(r.bank.bankName) + ' ' + esc(r.bank.accountNumber) + ' (' + esc(r.bank.accountName) + ')' : 'Old link rider'} · Owed ${naira(r.owed)}</div>
+    <div class="row" style="justify-content:flex-start;margin-top:8px"><button class="btn ${r.approved === false ? 'green' : 'ghost'} sm" data-a="${r.id}" data-v="${r.approved === false}">${r.approved === false ? 'Approve' : 'Unapprove'}</button>
+    <button class="btn ${r.suspended ? 'ghost' : 'red'} sm" data-s="${r.id}" data-v="${!r.suspended}">${r.suspended ? 'Unsuspend' : 'Suspend'}</button></div></div>`).join('') || '<div class="empty">No riders yet.</div>');
+  $$('[data-a]').forEach(b => b.onclick = async () => { await A('/api/admin/riders/' + b.dataset.a, { method: 'POST', body: { approved: b.dataset.v === 'true' } }); riders(); });
+  $$('[data-s]').forEach(b => b.onclick = async () => { await A('/api/admin/riders/' + b.dataset.s, { method: 'POST', body: { suspended: b.dataset.v === 'true' } }); riders(); });
 }
 boot();
 </script>

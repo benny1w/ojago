@@ -11,44 +11,45 @@
 <div class="wrap" id="app"></div>
 <script src="/app.js"></script>
 <script>
-let token = localStorage.getItem('vtoken'), vendor = null, products = [], orders = [], tab = 'products', editing = null, images = [], poll;
+let token = getToken(), vendor = null, products = [], orders = [], tab = 'products', editing = null, images = [], poll;
 const app = $('#app');
 
-function authView(mode = 'login') {
+function authView() {
   $('#logout').classList.add('hidden');
-  app.innerHTML = `<div class="box auth"><div class="tabs"><button class="${mode === 'login' ? 'on' : ''}" id="tl">Log in</button><button class="${mode === 'signup' ? 'on' : ''}" id="ts">Become a vendor</button></div>
-  ${mode === 'login' ? `<label>Email</label><input id="e" type="email"><label>Password</label><input id="p" type="password"><button class="btn block" id="go" style="margin-top:14px">Log in</button>` : `
-  <label>Shop name</label><input id="n"><label>Email</label><input id="e" type="email"><label>Password (min 6)</label><input id="p" type="password">
-  <div class="two"><div><label>Phone</label><input id="ph" type="tel"></div><div><label>WhatsApp (optional)</label><input id="wa" type="tel"></div></div>
-  <label>Pickup address (where riders collect orders)</label><input id="ad">
-  <div class="note">Buyers pay you directly, so we need your bank details.</div>
+  app.innerHTML = '<div class="box auth"><h3 style="margin-top:0">Sell on our platform</h3><p class="mut">Use your account. New here? Create one first, then open your shop.</p><div id="ab"></div></div>';
+  renderAuth($('#ab'), () => boot(), {});
+}
+function shopForm(u) {
+  $('#logout').classList.remove('hidden');
+  app.innerHTML = `<div class="box auth"><h3 style="margin-top:0">Open your shop, ${esc(u.name.split(' ')[0])}</h3>
+  <label>Shop name</label><input id="n"><label>WhatsApp (optional)</label><input id="wa" type="tel" value="${esc(u.phone)}">
+  <label>Shop address (where riders and buyers collect orders)</label><input id="ad">
+  <div class="note">Buyers pay us. We pay you the full item price after each order is completed, so we need your bank details.</div>
   <label>Bank name</label><input id="bn"><div class="two"><div><label>Account number</label><input id="an"></div><div><label>Account name</label><input id="ac"></div></div>
-  <button class="btn block" id="go" style="margin-top:14px">Create vendor account</button>`}</div>`;
-  $('#tl').onclick = () => authView('login'); $('#ts').onclick = () => authView('signup');
+  <button class="btn block" id="go" style="margin-top:14px">Open my shop</button></div>`;
   $('#go').onclick = async () => {
-    try {
-      const d = mode === 'login'
-        ? await api('/api/vendor/login', { method: 'POST', body: { email: $('#e').value, password: $('#p').value } })
-        : await api('/api/vendor/signup', { method: 'POST', body: { name: $('#n').value, email: $('#e').value, password: $('#p').value, phone: $('#ph').value, whatsapp: $('#wa').value, address: $('#ad').value, bank: { bankName: $('#bn').value, accountNumber: $('#an').value, accountName: $('#ac').value } } });
-      token = d.token; localStorage.setItem('vtoken', token); boot();
-    } catch (e) { toast(e.message, true); }
+    try { await api('/api/user/become-vendor', { method: 'POST', token, body: { name: $('#n').value, whatsapp: $('#wa').value, address: $('#ad').value, bank: { bankName: $('#bn').value, accountNumber: $('#an').value, accountName: $('#ac').value } } }); boot(); }
+    catch (e) { toast(e.message, true); }
   };
 }
 
 async function boot() {
-  if (!token) return authView();
-  try { vendor = (await api('/api/vendor/me', { token })).vendor; } catch { token = null; localStorage.removeItem('vtoken'); return authView(); }
+  token = getToken(); if (!token) return authView();
+  let me;
+  try { me = await api('/api/user/me', { token }); } catch { token = null; setToken(null); return authView(); }
+  if (!me.vendor) return shopForm(me.user);
+  vendor = (await api('/api/vendor/me', { token })).vendor;
   $('#logout').classList.remove('hidden');
   await Promise.all([loadProducts(), loadOrders()]);
-  clearInterval(poll); poll = setInterval(async () => { if (tab === 'orders') { await loadOrders(); draw(); } }, 30000);
+  clearInterval(poll); poll = setInterval(async () => { if (tab === 'orders') { await loadOrders(); draw(); } }, 20000);
   draw();
 }
 const loadProducts = async () => products = (await api('/api/vendor/products', { token })).products;
 const loadOrders = async () => orders = (await api('/api/vendor/orders', { token })).orders;
-$('#logout').onclick = () => { localStorage.removeItem('vtoken'); token = null; clearInterval(poll); authView(); };
+$('#logout').onclick = () => { setToken(null); token = null; clearInterval(poll); authView(); };
 
 function draw() {
-  const pend = orders.filter(o => o.status === 'awaiting_payment' || o.status === 'paid').length;
+  const pend = orders.filter(o => o.status === 'paid' || o.status === 'accepted').length;
   app.innerHTML = `
     ${!vendor.approved ? `<div class="note"><b>Pending approval.</b> You can add products now, but they appear on the store once an admin approves your shop.</div>` : ''}
     <div class="tabs"><button data-t="products" class="${tab === 'products' ? 'on' : ''}">Products (${products.length})</button><button data-t="orders" class="${tab === 'orders' ? 'on' : ''}">Orders${pend ? ' • ' + pend : ''}</button><button data-t="profile" class="${tab === 'profile' ? 'on' : ''}">Shop & payout</button></div>
@@ -98,26 +99,33 @@ function drawThumbs() {
 function drawOrders() {
   $('#body').innerHTML = orders.length ? orders.map(o => `<div class="box">
     <div class="row"><b>#${esc(o.code)}</b>${badge(o.status)}</div>
-    <div>${o.items.map(i => `${i.qty}× ${esc(i.name)}`).join(', ')}</div>
-    <div class="mut">Buyer: ${esc(o.buyer.name)} · <a href="${waLink(o.buyer.phone, `Hi ${o.buyer.name}, about your order ${o.code}`)}" target="_blank" rel="noopener">${esc(o.buyer.phone)}</a><br>${esc(o.buyer.address)}</div>
-    <div style="margin:6px 0"><b>Items: ${naira(o.subtotal)}</b> <span class="mut">(delivery ${naira(o.deliveryFee)} goes to the rider)</span></div>
+    <div><span class="badge">${o.method === 'pickup' ? 'Buyer collects' : 'Rider delivers'}</span> ${o.items.map(i => `${i.qty}× ${esc(i.name)}`).join(', ')}</div>
+    ${o.note ? `<div class="note" style="margin:6px 0">Note from buyer: ${esc(o.note)}</div>` : ''}
+    <div class="mut">Buyer: ${esc(o.buyer.name)} · <a href="${waLink(o.buyer.phone, `Hi ${o.buyer.name}, about your order ${o.code}`)}" target="_blank" rel="noopener">${esc(o.buyer.phone)}</a></div>
+    ${o.rider ? `<div class="mut">Rider: ${esc(o.rider.name)} · <a href="tel:${esc(o.rider.phone)}">${esc(o.rider.phone)}</a></div>` : (o.method === 'delivery' && ['accepted', 'ready'].includes(o.status) ? '<div class="mut">Waiting for a rider to accept…</div>' : '')}
+    <div style="margin:6px 0"><b>You earn: ${naira(o.subtotal)}</b> <span class="mut">(paid out by us after the order is done)</span></div>
     <div class="row" style="justify-content:flex-start;flex-wrap:wrap">
-      ${o.status === 'awaiting_payment' ? `<button class="btn green sm" data-s="paid" data-id="${o.id}">I received payment</button>` : ''}
-      ${o.status === 'paid' ? `<button class="btn sm" data-s="ready" data-id="${o.id}">Ready for pickup</button>` : ''}
-      ${['awaiting_payment', 'paid'].includes(o.status) ? `<button class="btn red sm" data-s="cancelled" data-id="${o.id}">Cancel</button>` : ''}
+      ${o.status === 'awaiting_payment' ? '<span class="mut">Waiting for the buyer to pay. You will be alerted when payment is confirmed.</span>' : ''}
+      ${o.status === 'paid' ? `<button class="btn green sm" data-s="accepted" data-id="${o.id}">Accept order</button>` : ''}
+      ${o.status === 'accepted' ? `<button class="btn sm" data-s="ready" data-id="${o.id}">Ready</button>` : ''}
+      ${o.status === 'ready' && o.method === 'pickup' ? `<button class="btn green sm" data-s="completed" data-id="${o.id}">Buyer collected it</button>` : ''}
+      ${['paid', 'accepted'].includes(o.status) ? `<button class="btn red sm" data-s="cancelled" data-id="${o.id}">Cancel</button>` : ''}
     </div></div>`).join('') : '<div class="empty">No orders yet. Share your product links in ads to get your first sale!</div>';
   $$('[data-s]').forEach(b => b.onclick = async () => {
+    if (b.dataset.s === 'cancelled' && !confirm('Cancel this order? The buyer will be refunded.')) return;
     try { await api(`/api/vendor/orders/${b.dataset.id}/status`, { method: 'POST', token, body: { status: b.dataset.s } }); await Promise.all([loadOrders(), loadProducts()]); draw(); }
     catch (e) { toast(e.message, true); }
   });
 }
 
-function drawProfile() {
-  $('#body').innerHTML = `<div class="box"><h3 style="margin-top:0">${esc(vendor.name)}</h3>
+async function drawProfile() {
+  let ea = { earned: 0, paid: 0, owed: 0, entries: [] };
+  try { ea = (await api('/api/vendor/earnings', { token })).earnings; } catch {}
+  $('#body').innerHTML = `<div class="box"><h3 style="margin-top:0">Earnings</h3><div class="row"><span>Owed to you</span><b>${naira(ea.owed)}</b></div><div class="row"><span>Already paid out</span><b>${naira(ea.paid)}</b></div><div class="mut">${ea.entries.slice(0, 10).map(e => `#${esc(e.code)} ${naira(e.amount)} ${e.paidAt ? '✅ paid' : '⏳ owed'}`).join('<br>')}</div></div><div class="box"><h3 style="margin-top:0">${esc(vendor.name)}</h3>
     <div class="mut">Status: ${vendor.suspended ? 'Suspended' : vendor.approved ? 'Approved ✅' : 'Pending approval'}</div>
     <div class="mut" style="margin:6px 0">Your shop link:</div><input readonly value="${esc(location.origin)}/?src=shop" onclick="this.select()">
     <div class="two"><div><label>Phone</label><input id="ph" value="${esc(vendor.phone)}"></div><div><label>WhatsApp</label><input id="wa" value="${esc(vendor.whatsapp)}"></div></div>
-    <label>Pickup address</label><input id="ad" value="${esc(vendor.address)}">
+    <label>Shop address</label><input id="ad" value="${esc(vendor.address)}">
     <label>Bank name</label><input id="bn" value="${esc(vendor.bank.bankName)}"><div class="two"><div><label>Account number</label><input id="an" value="${esc(vendor.bank.accountNumber)}"></div><div><label>Account name</label><input id="ac" value="${esc(vendor.bank.accountName)}"></div></div>
     <button class="btn" id="sv" style="margin-top:12px">Save</button></div>`;
   $('#sv').onclick = async () => {

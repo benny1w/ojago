@@ -1,4 +1,4 @@
-# ShopHub — multi-vendor marketplace MVP
+# OjaGo — multi-vendor marketplace
 
 Vendors sign up and upload products. You run ads to the store. Buyers order, pay the vendor directly (bank transfer), and your riders deliver.
 
@@ -17,7 +17,7 @@ Open http://localhost:3000
 | Store | `/` |
 | Vendor dashboard (signup/login) | `/vendor` |
 | Admin | `/admin` |
-| Rider app | `/rider?t=<token>` (copy link from Admin → Riders) |
+| Rider page | `/rider` (log in with your normal account, then sign up as a rider) |
 
 ## Environment variables
 
@@ -25,8 +25,8 @@ Open http://localhost:3000
 |------|---------|---------|
 | `PORT` | 3000 | Port |
 | `ADMIN_PASSWORD` | admin123 | **Change this** |
-| `SITE_NAME` | ShopHub | Brand name |
-| `DELIVERY_FEE` | 1500 | Starting delivery fee (₦) per vendor order. After that, change it any time in **Admin > Settings** |
+| `SITE_NAME` | OjaGo | Brand name |
+| `DELIVERY_FEE` | 1500 | Starting delivery fee (₦). After that, change it any time in **Admin > Settings** |
 | `AUTO_APPROVE` | off | Set `1` to approve vendors automatically |
 | `DATA_DIR` | ./data | Database + uploaded images, used only when Supabase is not set (needs a persistent disk) |
 | `SUPABASE_URL` | none | Your project URL, like `https://abcd1234.supabase.co`. Turns on Supabase storage |
@@ -49,13 +49,20 @@ Run **one copy** of the app only. Two copies at once would overwrite each other'
 
 `/health` answers `ok` immediately. Point your uptime monitor at `https://yourdomain/health` so a free host stays awake. It also touches Supabase about once an hour.
 
-## Order flow
+## Accounts
 
-1. Buyer checks out → one order per vendor, shows the vendor's bank details + WhatsApp button.
-2. Buyer pays the vendor and sends proof → vendor taps **I received payment**.
-3. Vendor taps **Ready for pickup**.
-4. Admin assigns a rider → rider taps **Picked up** → **Delivered**.
-5. Buyer can track with the order code.
+Everybody signs up once as a **customer** (name, email, phone, password) and logs in with email or phone. From the account menu they can also tap **Become a vendor** (shop name, address, bank) or **Become a rider** (bike or car, area, bank). Admin approves new vendors and riders. One login works on the store, `/vendor` and `/rider`.
+
+## Order flow (money goes through you, like HeyFood)
+
+1. Customer logs in, picks **Delivery** or **Pickup**, and sees Subtotal, **Service fee** (default 15%), Delivery fee and Total. One shop per order.
+2. Customer transfers the total to **your account** (set in Admin → Settings; orders stay closed until you set it) and taps **I've paid**.
+3. You check your bank and tap **Confirm payment received** in Admin → Orders.
+4. The shop taps **Accept order**, then **Ready**.
+5. Delivery: riders see accepted orders on the rider page (with a sound alert). The first rider to tap **Accept** gets it, collects it when ready, and taps **Delivered**. Pickup: the shop taps **Buyer collected it**.
+6. Admin → Payouts shows what you owe: the shop gets the item price, the rider gets the delivery fee, and you keep the service fee. Pay them from your bank, then tap **Mark as paid**.
+
+Settings you can change any time in Admin → Settings: your receiving account, service fee percent, delivery fee.
 
 ## Running ads
 
@@ -66,10 +73,10 @@ Use `?src=tiktok`, `?src=instagram`, etc. Admin → Overview shows visits, order
 
 - Charge vendors for **featured placement** (Admin → Products → Feature) and run ads for them.
 - Charge a monthly/listing fee for vendor approval.
-- Keep a cut of the delivery fee.
+- The service fee is your cut on every order.
 
 ## Before going live
 
 - Host on Render, Railway or a VPS with HTTPS in front. Either use Supabase (above) or attach a persistent disk.
 - All data is stored as one document, which is fine for an MVP (hundreds of vendors). Split it into proper Postgres tables when traffic grows.
-- Add payment-proof upload and Paystack escrow if you later want to hold funds.
+- You hold customers' money until you pay out, so pay shops and riders on time and start small. Paystack dedicated accounts can later confirm payments automatically.

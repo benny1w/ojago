@@ -3,7 +3,7 @@ const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const naira = n => '₦' + Number(n || 0).toLocaleString('en-NG');
-const STATUS = { awaiting_payment: 'Awaiting payment', paid: 'Paid', ready: 'Ready for pickup', assigned: 'Rider assigned', picked_up: 'On the way', delivered: 'Delivered', cancelled: 'Cancelled' };
+const STATUS = { awaiting_payment: 'Awaiting payment', paid: 'Payment confirmed', accepted: 'Shop is preparing', rider_assigned: 'Rider assigned', ready: 'Ready', picked_up: 'On the way', delivered: 'Delivered', completed: 'Collected', cancelled: 'Cancelled' };
 const badge = s => `<span class="badge s-${esc(s)}">${esc(STATUS[s] || s)}</span>`;
 
 function toast(msg, bad) {
@@ -48,4 +48,31 @@ function compressImage(file, max = 1000, q = 0.82) {
 
 function copyText(text) {
   (navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject()).then(() => toast('Copied!'), () => prompt('Copy this link:', text));
+}
+
+// ---- one account for everyone (customer first; vendor and rider are added from the account) ----
+const getToken = () => { try { return localStorage.getItem('utoken'); } catch { return null; } };
+const setToken = t => { try { t ? localStorage.setItem('utoken', t) : localStorage.removeItem('utoken'); } catch {} };
+// Draws a log in / sign up form into `el`. Calls onDone() once the person is logged in.
+function renderAuth(el, onDone, { note = '', mode = 'login' } = {}) {
+  el.innerHTML = `<div class="tabs"><button class="${mode === 'login' ? 'on' : ''}" id="atl">Log in</button><button class="${mode === 'signup' ? 'on' : ''}" id="ats">Create account</button></div>
+    ${note ? `<div class="note" style="margin-top:0">${esc(note)}</div>` : ''}
+    ${mode === 'login' ? `<label>Email or phone number</label><input id="al" autocomplete="username"><label>Password</label><input id="ap" type="password" autocomplete="current-password">
+      <button class="btn block" id="ago" style="margin-top:14px">Log in</button>` : `
+      <label>Full name</label><input id="an" autocomplete="name"><label>Email</label><input id="ae" type="email" autocomplete="email">
+      <label>Phone number (WhatsApp)</label><input id="aph" type="tel" autocomplete="tel"><label>Password (min 6)</label><input id="ap" type="password" autocomplete="new-password">
+      <button class="btn block" id="ago" style="margin-top:14px">Create account</button>`}`;
+  el.querySelector('#atl').onclick = () => renderAuth(el, onDone, { note, mode: 'login' });
+  el.querySelector('#ats').onclick = () => renderAuth(el, onDone, { note, mode: 'signup' });
+  const go = async () => {
+    const q = s => el.querySelector(s);
+    try {
+      const d = mode === 'login'
+        ? await api('/api/user/login', { method: 'POST', body: { login: q('#al').value, password: q('#ap').value } })
+        : await api('/api/user/signup', { method: 'POST', body: { name: q('#an').value, email: q('#ae').value, phone: q('#aph').value, password: q('#ap').value } });
+      setToken(d.token); onDone(d.user);
+    } catch (e) { toast(e.message, true); }
+  };
+  el.querySelector('#ago').onclick = go;
+  el.querySelectorAll('input').forEach(i => i.onkeydown = e => { if (e.key === 'Enter') go(); });
 }

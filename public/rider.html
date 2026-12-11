@@ -3,35 +3,106 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Rider</title>
+<title>Ride with us</title>
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-<header class="top"><b class="logo">Rider</b><span id="who" class="mut" style="flex:1"></span><button class="btn ghost sm" id="rf">Refresh</button></header>
+<header class="top"><a href="/" class="logo" id="logo">Store</a><b style="flex:1">Rider</b><button class="btn ghost sm hidden" id="logout">Log out</button></header>
 <div class="wrap" id="app"></div>
 <script src="/app.js"></script>
 <script>
-const t = new URLSearchParams(location.search).get('t');
-if (t) { localStorage.setItem('rtoken', t); history.replaceState({}, '', '/rider'); }
-const token = localStorage.getItem('rtoken');
-async function load() {
-  if (!token) return $('#app').innerHTML = '<div class="empty">Open the link your dispatcher sent you.</div>';
-  try {
-    const d = await api('/api/rider/orders', { token });
-    $('#who').textContent = d.rider.name;
-    const active = d.orders.filter(o => ['assigned', 'picked_up'].includes(o.status)), done = d.orders.filter(o => o.status === 'delivered');
-    const card = o => `<div class="box"><div class="row"><b>#${esc(o.code)}</b>${badge(o.status)}</div>
-      <div>${o.items.map(i => `${i.qty}× ${esc(i.name)}`).join(', ')}</div>
-      <p><b>Pickup:</b> ${esc(o.vendor.name)}, ${esc(o.vendor.address)}<br><a href="tel:${esc(o.vendor.phone)}">${esc(o.vendor.phone)}</a></p>
-      <p><b>Deliver to:</b> ${esc(o.buyer.name)}, ${esc(o.buyer.address)}<br><a href="tel:${esc(o.buyer.phone)}">${esc(o.buyer.phone)}</a></p>
-      <p class="mut">Collect delivery fee from buyer: <b>${naira(o.deliveryFee)}</b></p>
-      ${o.status === 'assigned' ? `<button class="btn block" data-s="picked_up" data-id="${o.id}">Picked up from vendor</button>` : ''}
-      ${o.status === 'picked_up' ? `<button class="btn green block" data-s="delivered" data-id="${o.id}">Delivered ✔</button>` : ''}</div>`;
-    $('#app').innerHTML = (active.length ? active.map(card).join('') : '<div class="empty">No active deliveries.</div>') + (done.length ? `<h3>Completed</h3>${done.slice(0, 10).map(card).join('')}` : '');
-    $$('[data-s]').forEach(b => b.onclick = async () => { try { await api(`/api/rider/orders/${b.dataset.id}/status`, { method: 'POST', token, body: { status: b.dataset.s } }); load(); } catch (e) { toast(e.message, true); } });
-  } catch (e) { $('#app').innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+let token = getToken(), rider = null, tab = 'available', av = [], mine = [], earn = null, seen = new Set(), first = true, timer;
+const app = $('#app');
+
+function authView() {
+  $('#logout').classList.add('hidden');
+  app.innerHTML = '<div class="box auth"><h3 style="margin-top:0">Deliver with us</h3><p class="mut">Use your account. New here? Create one first, then sign up as a rider.</p><div id="ab"></div></div>';
+  renderAuth($('#ab'), () => boot(), {});
 }
-$('#rf').onclick = load; load(); setInterval(load, 30000);
+function riderForm(u) {
+  $('#logout').classList.remove('hidden');
+  app.innerHTML = `<div class="box auth"><h3 style="margin-top:0">Become a rider, ${esc(u.name.split(' ')[0])}</h3>
+  <p class="mut">Deliver orders from local shops and earn the delivery fee on every trip. We approve new riders before they can take orders.</p>
+  <div class="two"><div><label>Bike, car or on foot</label><input id="v"></div><div><label>Area you cover</label><input id="ar" placeholder="e.g. Bodija, Ibadan"></div></div>
+  <div class="note">We pay your delivery fees into this account.</div>
+  <label>Bank name</label><input id="bn"><div class="two"><div><label>Account number</label><input id="an"></div><div><label>Account name</label><input id="ac"></div></div>
+  <button class="btn block" id="go" style="margin-top:14px">Sign up as a rider</button></div>`;
+  $('#go').onclick = async () => {
+    try { await api('/api/user/become-rider', { method: 'POST', token, body: { vehicle: $('#v').value, area: $('#ar').value, bank: { bankName: $('#bn').value, accountNumber: $('#an').value, accountName: $('#ac').value } } }); boot(); }
+    catch (e) { toast(e.message, true); }
+  };
+}
+
+async function boot() {
+  token = getToken(); if (!token) return authView();
+  let me;
+  try { me = await api('/api/user/me', { token }); } catch (e) { if (e.status === 401) { token = null; setToken(null); return authView(); } app.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  if (!me.rider) return riderForm(me.user);
+  rider = (await api('/api/rider/me', { token })).rider;
+  $('#logout').classList.remove('hidden');
+  clearInterval(timer); await refresh(); timer = setInterval(refresh, 10000);
+}
+$('#logout').onclick = () => { setToken(null); token = null; clearInterval(timer); authView(); };
+
+let audio;
+function alertNew(n) {
+  toast(n === 1 ? 'New order ready to collect!' : n + ' new orders!');
+  try { navigator.vibrate && navigator.vibrate([300, 150, 300]); } catch {}
+  try {
+    audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+    [0, 0.25].forEach(t => { const o = audio.createOscillator(), g = audio.createGain(); o.frequency.value = 880; o.connect(g); g.connect(audio.destination); g.gain.setValueAtTime(0.2, audio.currentTime + t); g.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + t + 0.2); o.start(audio.currentTime + t); o.stop(audio.currentTime + t + 0.22); });
+  } catch {}
+  try { if ('Notification' in window && Notification.permission === 'granted' && document.hidden) new Notification('New delivery available', { body: 'Open the rider page to accept it.' }); } catch {}
+}
+async function refresh() {
+  try {
+    rider = (await api('/api/rider/me', { token })).rider;
+    if (rider.approved !== false && !rider.suspended) {
+      av = (await api('/api/rider/available', { token })).orders;
+      const fresh = av.filter(o => !seen.has(o.id)); av.forEach(o => seen.add(o.id));
+      if (!first && fresh.length) alertNew(fresh.length);
+      first = false;
+    }
+    mine = (await api('/api/rider/orders', { token })).orders;
+    if (tab === 'earnings') earn = (await api('/api/rider/earnings', { token })).earnings;
+    draw();
+  } catch (e) {
+    if (e.status === 401) { token = null; setToken(null); return authView(); }
+    if (e.status === 403) { app.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  }
+}
+
+function card(o, mode) {
+  const dl = o.status === 'delivered';
+  return `<div class="box"><div class="row"><b>#${esc(o.code)}</b>${badge(o.status === 'accepted' && o.riderId ? 'rider_assigned' : o.status)}</div>
+    <div>${o.items.map(i => `${i.qty}× ${esc(i.name)}`).join(', ')}</div>
+    <p><b>Pick up:</b> ${esc(o.vendor.name)}, ${esc(o.vendor.address)}<br><a href="tel:${esc(o.vendor.phone)}">${esc(o.vendor.phone)}</a></p>
+    ${mode === 'mine' ? `<p><b>Deliver to:</b> ${esc(o.buyer.name)}, ${esc(o.buyer.address)}<br><a href="tel:${esc(o.buyer.phone)}">${esc(o.buyer.phone)}</a></p>` : `<p class="mut">Deliver to: ${esc(o.buyer.address)}</p>`}
+    ${o.riderNote ? `<div class="note" style="margin:6px 0">Buyer says: ${esc(o.riderNote)}</div>` : ''}
+    <div class="row"><span class="mut">You earn</span><b>${naira(o.deliveryFee)}</b></div>
+    ${mode === 'avail' ? `<button class="btn green block" data-claim="${o.id}" style="margin-top:8px">Accept this delivery</button>` : ''}
+    ${mode === 'mine' && o.status === 'accepted' ? `<div class="mut" style="margin-top:6px">The shop is still preparing this. You can pick it up once it is marked ready.</div>` : ''}
+    ${mode === 'mine' && o.status === 'ready' ? `<button class="btn block" data-s="picked_up" data-id="${o.id}" style="margin-top:8px">I have picked it up</button>` : ''}
+    ${mode === 'mine' && o.status === 'picked_up' ? `<button class="btn green block" data-s="delivered" data-id="${o.id}" style="margin-top:8px">Delivered ✔</button>` : ''}</div>`;
+}
+
+function draw() {
+  if (!rider) return;
+  if (rider.suspended) { app.innerHTML = '<div class="empty">Your rider account is suspended. Contact us.</div>'; return; }
+  if (rider.approved === false) { app.innerHTML = `<div class="box"><h3 style="margin-top:0">Hi ${esc(rider.name)}</h3><p>Your account is waiting for approval. Come back soon. This page checks automatically.</p></div>`; return; }
+  const active = mine.filter(o => !['delivered', 'cancelled'].includes(o.status)), done = mine.filter(o => ['delivered', 'cancelled'].includes(o.status));
+  const nt = 'Notification' in window && Notification.permission === 'default';
+  app.innerHTML = `<div class="tabs"><button data-t="available" class="${tab === 'available' ? 'on' : ''}">Available${av.length ? ' • ' + av.length : ''}</button><button data-t="mine" class="${tab === 'mine' ? 'on' : ''}">My deliveries${active.length ? ' • ' + active.length : ''}</button><button data-t="earnings" class="${tab === 'earnings' ? 'on' : ''}">Earnings</button></div>
+    ${nt ? '<button class="btn ghost block" id="ask" style="margin-bottom:10px">Turn on phone alerts</button>' : ''}
+    <div id="body">${tab === 'available' ? (av.length ? av.map(o => card(o, 'avail')).join('') : '<div class="empty">No orders waiting. Keep this page open. You will hear a sound when one comes in.</div>')
+      : tab === 'mine' ? (active.length ? active.map(o => card(o, 'mine')).join('') : '<div class="empty">No active deliveries.</div>') + (done.length ? `<h3>Finished</h3>${done.slice(0, 10).map(o => card(o, 'done')).join('')}` : '')
+      : earn ? `<div class="box"><div class="row"><span>Owed to you</span><b>${naira(earn.owed)}</b></div><div class="row"><span>Already paid</span><b>${naira(earn.paid)}</b></div><div class="mut" style="margin-top:8px">${earn.entries.slice(0, 20).map(e => `#${esc(e.code)} ${naira(e.amount)} ${e.paidAt ? '✅ paid' : '⏳ owed'}`).join('<br>') || 'No finished deliveries yet.'}</div></div>` : ''}</div>`;
+  $$('.tabs button').forEach(b => b.onclick = async () => { tab = b.dataset.t; if (tab === 'earnings') { try { earn = (await api('/api/rider/earnings', { token })).earnings; } catch {} } try { audio = audio || new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); } catch {} draw(); });
+  if ($('#ask')) $('#ask').onclick = () => Notification.requestPermission().then(draw);
+  $$('[data-claim]').forEach(b => b.onclick = async () => { b.disabled = true; try { await api(`/api/rider/orders/${b.dataset.claim}/claim`, { method: 'POST', token }); toast('It is yours. Go to the shop.'); tab = 'mine'; await refresh(); } catch (e) { toast(e.message, true); await refresh(); } });
+  $$('[data-s]').forEach(b => b.onclick = async () => { try { await api(`/api/rider/orders/${b.dataset.id}/status`, { method: 'POST', token, body: { status: b.dataset.s } }); await refresh(); } catch (e) { toast(e.message, true); } });
+}
+boot();
 </script>
 </body>
 </html>
