@@ -11,6 +11,7 @@
 <div class="wrap" id="app"></div>
 <script src="/app.js"></script>
 <script>
+const seenPaid = new Set();
 let token = getToken(), vendor = null, products = [], orders = [], tab = 'products', editing = null, images = [], poll;
 const app = $('#app');
 
@@ -41,7 +42,17 @@ async function boot() {
   vendor = (await api('/api/vendor/me', { token })).vendor;
   $('#logout').classList.remove('hidden');
   await Promise.all([loadProducts(), loadOrders()]);
-  clearInterval(poll); poll = setInterval(async () => { if (tab === 'orders') { await loadOrders(); draw(); } }, 20000);
+  orders.filter(o => o.status === 'paid').forEach(o => seenPaid.add(o.id));
+  if (orders.some(o => o.status === 'paid')) tab = 'orders';
+  clearInterval(poll); poll = setInterval(async () => {
+    try {
+      await loadOrders();
+      const fresh = orders.filter(o => o.status === 'paid' && !seenPaid.has(o.id));
+      fresh.forEach(o => seenPaid.add(o.id));
+      if (fresh.length) beepAlert(fresh.length === 1 ? 'New paid order! Open Orders and accept it.' : fresh.length + ' new paid orders!');
+      if (tab === 'orders' || fresh.length) { if (!editing) draw(); } else draw();
+    } catch {}
+  }, 10000);
   draw();
 }
 const loadProducts = async () => products = (await api('/api/vendor/products', { token })).products;
@@ -97,7 +108,7 @@ function drawThumbs() {
 }
 
 function drawOrders() {
-  $('#body').innerHTML = orders.length ? orders.map(o => `<div class="box">
+  $('#body').innerHTML = (orders.length ? '<div class="note">New orders appear here once the buyer has paid and we have confirmed it. This page checks every 10 seconds and plays a sound. Keep it open.</div>' : '') + (orders.length ? orders.map(o => `<div class="box">
     <div class="row"><b>#${esc(o.code)}</b>${badge(o.status)}</div>
     <div><span class="badge">${o.method === 'pickup' ? 'Buyer collects' : 'Rider delivers'}</span> ${o.items.map(i => `${i.qty}× ${esc(i.name)}`).join(', ')}</div>
     ${o.note ? `<div class="note" style="margin:6px 0">Note from buyer: ${esc(o.note)}</div>` : ''}
@@ -110,7 +121,7 @@ function drawOrders() {
       ${o.status === 'accepted' ? `<button class="btn sm" data-s="ready" data-id="${o.id}">Ready</button>` : ''}
       ${o.status === 'ready' && o.method === 'pickup' ? `<button class="btn green sm" data-s="completed" data-id="${o.id}">Buyer collected it</button>` : ''}
       ${['paid', 'accepted'].includes(o.status) ? `<button class="btn red sm" data-s="cancelled" data-id="${o.id}">Cancel</button>` : ''}
-    </div></div>`).join('') : '<div class="empty">No orders yet. Share your product links in ads to get your first sale!</div>';
+    </div></div>`).join('') : '<div class="empty">No orders yet. Share your product links in ads to get your first sale!</div>');
   $$('[data-s]').forEach(b => b.onclick = async () => {
     if (b.dataset.s === 'cancelled' && !confirm('Cancel this order? The buyer will be refunded.')) return;
     try { await api(`/api/vendor/orders/${b.dataset.id}/status`, { method: 'POST', token, body: { status: b.dataset.s } }); await Promise.all([loadOrders(), loadProducts()]); draw(); }

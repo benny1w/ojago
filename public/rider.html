@@ -44,16 +44,7 @@ async function boot() {
 }
 $('#logout').onclick = () => { setToken(null); token = null; clearInterval(timer); authView(); };
 
-let audio;
-function alertNew(n) {
-  toast(n === 1 ? 'New order ready to collect!' : n + ' new orders!');
-  try { navigator.vibrate && navigator.vibrate([300, 150, 300]); } catch {}
-  try {
-    audio = audio || new (window.AudioContext || window.webkitAudioContext)();
-    [0, 0.25].forEach(t => { const o = audio.createOscillator(), g = audio.createGain(); o.frequency.value = 880; o.connect(g); g.connect(audio.destination); g.gain.setValueAtTime(0.2, audio.currentTime + t); g.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + t + 0.2); o.start(audio.currentTime + t); o.stop(audio.currentTime + t + 0.22); });
-  } catch {}
-  try { if ('Notification' in window && Notification.permission === 'granted' && document.hidden) new Notification('New delivery available', { body: 'Open the rider page to accept it.' }); } catch {}
-}
+function alertNew(n) { beepAlert(n === 1 ? 'New delivery available!' : n + ' new deliveries!'); }
 async function refresh() {
   try {
     rider = (await api('/api/rider/me', { token })).rider;
@@ -94,10 +85,10 @@ function draw() {
   const nt = 'Notification' in window && Notification.permission === 'default';
   app.innerHTML = `<div class="tabs"><button data-t="available" class="${tab === 'available' ? 'on' : ''}">Available${av.length ? ' • ' + av.length : ''}</button><button data-t="mine" class="${tab === 'mine' ? 'on' : ''}">My deliveries${active.length ? ' • ' + active.length : ''}</button><button data-t="earnings" class="${tab === 'earnings' ? 'on' : ''}">Earnings</button></div>
     ${nt ? '<button class="btn ghost block" id="ask" style="margin-bottom:10px">Turn on phone alerts</button>' : ''}
-    <div id="body">${tab === 'available' ? (av.length ? av.map(o => card(o, 'avail')).join('') : '<div class="empty">No orders waiting. Keep this page open. You will hear a sound when one comes in.</div>')
+    <div id="body">${tab === 'available' ? (av.length ? av.map(o => card(o, 'avail')).join('') : '<div class="empty">No orders waiting. Orders show here after the shop accepts them. Keep this page open and you will hear a sound.</div>')
       : tab === 'mine' ? (active.length ? active.map(o => card(o, 'mine')).join('') : '<div class="empty">No active deliveries.</div>') + (done.length ? `<h3>Finished</h3>${done.slice(0, 10).map(o => card(o, 'done')).join('')}` : '')
       : earn ? `<div class="box"><div class="row"><span>Owed to you</span><b>${naira(earn.owed)}</b></div><div class="row"><span>Already paid</span><b>${naira(earn.paid)}</b></div><div class="mut" style="margin-top:8px">${earn.entries.slice(0, 20).map(e => `#${esc(e.code)} ${naira(e.amount)} ${e.paidAt ? '✅ paid' : '⏳ owed'}`).join('<br>') || 'No finished deliveries yet.'}</div></div>` : ''}</div>`;
-  $$('.tabs button').forEach(b => b.onclick = async () => { tab = b.dataset.t; if (tab === 'earnings') { try { earn = (await api('/api/rider/earnings', { token })).earnings; } catch {} } try { audio = audio || new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); } catch {} draw(); });
+  $$('.tabs button').forEach(b => b.onclick = async () => { tab = b.dataset.t; if (tab === 'earnings') { try { earn = (await api('/api/rider/earnings', { token })).earnings; } catch {} } unlockSound(); draw(); });
   if ($('#ask')) $('#ask').onclick = () => Notification.requestPermission().then(draw);
   $$('[data-claim]').forEach(b => b.onclick = async () => { b.disabled = true; try { await api(`/api/rider/orders/${b.dataset.claim}/claim`, { method: 'POST', token }); toast('It is yours. Go to the shop.'); tab = 'mine'; await refresh(); } catch (e) { toast(e.message, true); await refresh(); } });
   $$('[data-s]').forEach(b => b.onclick = async () => { try { await api(`/api/rider/orders/${b.dataset.id}/status`, { method: 'POST', token, body: { status: b.dataset.s } }); await refresh(); } catch (e) { toast(e.message, true); } });

@@ -76,3 +76,14 @@ function renderAuth(el, onDone, { note = '', mode = 'login' } = {}) {
   el.querySelector('#ago').onclick = go;
   el.querySelectorAll('input').forEach(i => i.onkeydown = e => { if (e.key === 'Enter') go(); });
 }
+
+// Sound + vibration + toast for new work (used by the vendor and rider pages).
+let _ac;
+function unlockSound() { try { _ac = _ac || new (window.AudioContext || window.webkitAudioContext)(); _ac.resume(); } catch {} }
+document.addEventListener('click', unlockSound, { once: true });
+function beepAlert(msg) {
+  toast(msg);
+  try { navigator.vibrate && navigator.vibrate([300, 150, 300]); } catch {}
+  try { unlockSound(); [0, 0.25].forEach(t => { const o = _ac.createOscillator(), g = _ac.createGain(); o.frequency.value = 880; o.connect(g); g.connect(_ac.destination); g.gain.setValueAtTime(0.2, _ac.currentTime + t); g.gain.exponentialRampToValueAtTime(0.001, _ac.currentTime + t + 0.2); o.start(_ac.currentTime + t); o.stop(_ac.currentTime + t + 0.22); }); } catch {}
+  try { if ('Notification' in window && Notification.permission === 'granted' && document.hidden) new Notification(msg); } catch {}
+}
