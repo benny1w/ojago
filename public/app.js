@@ -51,8 +51,10 @@ function copyText(text) {
 }
 
 // ---- one account for everyone (customer first; vendor and rider are added from the account) ----
-const getToken = () => { try { return localStorage.getItem('utoken'); } catch { return null; } };
-const setToken = t => { try { t ? localStorage.setItem('utoken', t) : localStorage.removeItem('utoken'); } catch {} };
+// Each browser tab keeps its own login (sessionStorage), so you can test as buyer, vendor and rider in different tabs.
+// A new tab starts with the last login from localStorage, then goes its own way.
+const getToken = () => { try { let t = sessionStorage.getItem('utoken'); if (!t) { t = localStorage.getItem('utoken'); if (t) sessionStorage.setItem('utoken', t); } return t; } catch { return null; } };
+const setToken = t => { try { if (t) { sessionStorage.setItem('utoken', t); localStorage.setItem('utoken', t); } else { sessionStorage.removeItem('utoken'); localStorage.removeItem('utoken'); } } catch {} };
 // Draws a log in / sign up form into `el`. Calls onDone() once the person is logged in.
 function renderAuth(el, onDone, { note = '', mode = 'login' } = {}) {
   el.innerHTML = `<div class="tabs"><button class="${mode === 'login' ? 'on' : ''}" id="atl">Log in</button><button class="${mode === 'signup' ? 'on' : ''}" id="ats">Create account</button></div>
