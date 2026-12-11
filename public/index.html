@@ -88,10 +88,20 @@ function addToCart(p) {
 
 let METHOD = localStorage.getItem('method') === 'pickup' ? 'pickup' : 'delivery';
 let COORDS = null; try { COORDS = JSON.parse(sessionStorage.getItem('coords') || 'null'); } catch {}
+let FORCE_ADDR = null;
+// Turns the GPS position into a street address (OpenStreetMap Nominatim). If it fails, the typed address is left alone.
+async function addressFor(c) {
+  try {
+    const r = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&addressdetails=1&lat=${c.lat}&lon=${c.lng}`, { headers: { 'Accept-Language': 'en' }, signal: AbortSignal.timeout(7000) });
+    const a = (await r.json()).address || {};
+    const parts = [[a.house_number, a.road].filter(Boolean).join(' '), a.neighbourhood || a.suburb || a.quarter, a.city || a.town || a.village || a.county, a.state].filter(Boolean);
+    return parts.length ? parts.join(', ') : null;
+  } catch { return null; }
+}
 function useMyLocation(then) {
   if (!navigator.geolocation) return toast('Your browser cannot share location', true);
   toast('Getting your location…');
-  navigator.geolocation.getCurrentPosition(p => { COORDS = { lat: p.coords.latitude, lng: p.coords.longitude }; try { sessionStorage.setItem('coords', JSON.stringify(COORDS)); } catch {} then(); },
+  navigator.geolocation.getCurrentPosition(async p => { COORDS = { lat: p.coords.latitude, lng: p.coords.longitude }; try { sessionStorage.setItem('coords', JSON.stringify(COORDS)); } catch {} FORCE_ADDR = await addressFor(COORDS); then(); },
     () => toast('Could not get your location. Allow location access in your browser.', true), { enableHighAccuracy: true, timeout: 15000 });
 }
 function feesFor(sub, deliveryFee) {
@@ -104,6 +114,7 @@ async function openCart() {
   if (!items.length) return openModal('<h2>Your cart</h2><div class="empty">Your cart is empty.</div>');
   const sub = items.reduce((a, i) => a + i.price * i.qty, 0);
   const keep = ['bn', 'bp', 'ba', 'nt', 'rn'].reduce((o, id) => { const el = $('#' + id); if (el) o[id] = el.value; return o; }, {});
+  if (FORCE_ADDR) { keep.ba = FORCE_ADDR; FORCE_ADDR = null; }
   let Q = { deliveryFee: CONFIG.deliveryFee, km: null, needLocation: false };
   if (METHOD === 'delivery') { try { Q = await api(`/api/quote?vendorId=${encodeURIComponent(items[0].vendorId)}${COORDS ? `&lat=${COORDS.lat}&lng=${COORDS.lng}` : ''}`); } catch {} }
   const f = feesFor(sub, Q.deliveryFee);
@@ -117,8 +128,9 @@ async function openCart() {
     <label>Your name</label><input id="bn" value="${esc(keep.bn ?? b.name ?? '')}">
     <label>Phone (WhatsApp)</label><input id="bp" type="tel" value="${esc(keep.bp ?? b.phone ?? '')}">
     ${METHOD === 'delivery' ? `<label>Delivery address</label><textarea id="ba">${esc(keep.ba ?? b.address ?? '')}</textarea>
-    <div class="row" style="justify-content:flex-start;gap:10px;margin:8px 0"><button class="btn ghost sm" id="loc" type="button">📍 ${COORDS ? 'Update my location' : 'Use my location'}</button><span class="mut">${Q.km != null ? `About ${Q.km} km from the shop` : COORDS ? 'Location saved' : ''}</span></div>
-    <div class="mut" style="font-size:12px;margin:-4px 0 6px">This only works out the distance. The address you typed above stays as it is. Tap it only while you are at the delivery address.</div>
+    <div class="row" style="justify-content:flex-start;gap:10px;margin:8px 0"><button class="btn ghost sm" id="loc" type="button">📍 ${COORDS ? 'Update my location' : 'Use my location'}</button></div>
+    ${Q.km != null ? `<div class="note" style="margin:0 0 8px"><b>${Q.km} km</b> from the shop · delivery ${naira(Q.deliveryFee)}</div>` : COORDS ? '<div class="mut" style="margin-bottom:8px">This shop has not set its location yet, so only the base delivery fee applies.</div>' : ''}
+    <div class="mut" style="font-size:12px;margin:-4px 0 6px">Tapping the button fills in your address from where you are standing and works out the distance. You can still edit the address. Use it only at the delivery address.</div>
     ${Q.needLocation ? '<div class="note">Tap "Use my location" so we can work out your delivery fee.</div>' : ''}
     <label>Instructions for the rider (optional)</label><input id="rn" maxlength="200" placeholder="e.g. Call me at the gate" value="${esc(keep.rn ?? '')}">` : `<div class="note">You will collect this order from the shop. The address is shown after you place the order.</div>`}
     <label>Note to the shop (optional)</label><input id="nt" maxlength="200" placeholder="e.g. No pepper" value="${esc(keep.nt ?? '')}">
