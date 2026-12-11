@@ -67,12 +67,13 @@ async function refresh() {
   }
 }
 
+const nav = (p, label) => p && p.lat != null && p.lng != null ? ` · <a target="_blank" rel="noopener" href="https://www.google.com/maps/dir/?api=1&destination=${p.lat},${p.lng}">🧭 ${label}</a>` : '';
 function card(o, mode) {
   const dl = o.status === 'delivered';
   return `<div class="box"><div class="row"><b>#${esc(o.code)}</b>${badge(o.status === 'accepted' && o.riderId ? 'rider_assigned' : o.status)}</div>
     <div>${o.items.map(i => `${i.qty}× ${esc(i.name)}`).join(', ')}</div>
-    <p><b>Pick up:</b> ${esc(o.vendor.name)}, ${esc(o.vendor.address)}<br><a href="tel:${esc(o.vendor.phone)}">${esc(o.vendor.phone)}</a></p>
-    ${mode === 'mine' ? `<p><b>Deliver to:</b> ${esc(o.buyer.name)}, ${esc(o.buyer.address)}<br><a href="tel:${esc(o.buyer.phone)}">${esc(o.buyer.phone)}</a></p>` : `<p class="mut">Deliver to: ${esc(o.buyer.address)}</p>`}
+    <p><b>Pick up:</b> ${esc(o.vendor.name)}, ${esc(o.vendor.address)}<br><a href="tel:${esc(o.vendor.phone)}">📞 ${esc(o.vendor.phone)}</a>${nav(o.vendor, 'Directions to shop')}</p>
+    ${mode === 'avail' ? `<p class="mut"><b>Deliver to:</b> ${esc(o.buyer.address)}<br>The buyer's name and phone show after you accept.</p>` : `<p><b>Deliver to:</b> ${esc(o.buyer.name)}, ${esc(o.buyer.address)}<br><a href="tel:${esc(o.buyer.phone)}">📞 ${esc(o.buyer.phone)}</a> · <a target="_blank" rel="noopener" href="${esc(waLink(o.buyer.phone, 'Hi ' + o.buyer.name + ', I am your OjaGo rider for order ' + o.code))}">WhatsApp</a>${nav(o.buyer, 'Directions to buyer')}</p>`}
     ${o.riderNote ? `<div class="note" style="margin:6px 0">Buyer says: ${esc(o.riderNote)}</div>` : ''}
     <div class="row"><span class="mut">You earn</span><b>${naira(o.deliveryFee)}</b></div>
     ${mode === 'avail' ? `<button class="btn green block" data-claim="${o.id}" style="margin-top:8px">Accept this delivery</button>` : ''}

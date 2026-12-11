@@ -230,7 +230,7 @@ const normPhone = p => String(p || '').replace(/\D/g, '').slice(-10);
 const naira = n => '₦' + Number(n || 0).toLocaleString('en-NG');
 const FINAL = ['delivered', 'completed', 'cancelled'];
 function riderPublic(r) { return r ? { name: r.name, phone: r.phone, vehicle: r.vehicle || '' } : null; }
-function vendorPublic(v) { return v ? { name: v.name, phone: v.phone, address: v.address } : null; }
+function vendorPublic(v) { return v ? { name: v.name, phone: v.phone, address: v.address, lat: v.lat ?? null, lng: v.lng ?? null } : null; }
 function buyerView(o) {
   const v = db.vendors.find(v => v.id === o.vendorId) || {};
   const r = o.riderId && db.riders.find(r => r.id === o.riderId);
@@ -264,7 +264,7 @@ function balance(kind, id) {
 function riderSelf(r) { const { passHash, token, ...rest } = r; return rest; }
 function orderForRider(o) {
   const v = db.vendors.find(v => v.id === o.vendorId);
-  return { id: o.id, code: o.code, status: o.status, items: o.items, buyer: o.buyer, riderNote: o.riderNote, note: o.note, deliveryFee: o.deliveryFee, riderId: o.riderId, vendor: vendorPublic(v), createdAt: o.createdAt };
+  return { id: o.id, code: o.code, status: o.status, items: o.items, buyer: o.riderId ? o.buyer : { name: (o.buyer.name || '').split(' ')[0], address: o.buyer.address, lat: o.buyer.lat, lng: o.buyer.lng }, riderNote: o.riderNote, note: o.note, deliveryFee: o.deliveryFee, riderId: o.riderId, vendor: vendorPublic(v), createdAt: o.createdAt };
 }
 
 route('GET', '/api/config', () => ({ siteName: SITE_NAME, supportWhatsapp: (db.settings || {}).supportWhatsapp || '', deliveryFee: getFee(), perKm: getPerKm(), serviceFeePercent: getPct(), ordersOpen: bankReady() }));

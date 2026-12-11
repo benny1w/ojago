@@ -118,6 +118,7 @@ async function openCart() {
     <label>Phone (WhatsApp)</label><input id="bp" type="tel" value="${esc(keep.bp ?? b.phone ?? '')}">
     ${METHOD === 'delivery' ? `<label>Delivery address</label><textarea id="ba">${esc(keep.ba ?? b.address ?? '')}</textarea>
     <div class="row" style="justify-content:flex-start;gap:10px;margin:8px 0"><button class="btn ghost sm" id="loc" type="button">📍 ${COORDS ? 'Update my location' : 'Use my location'}</button><span class="mut">${Q.km != null ? `About ${Q.km} km from the shop` : COORDS ? 'Location saved' : ''}</span></div>
+    <div class="mut" style="font-size:12px;margin:-4px 0 6px">This only works out the distance. The address you typed above stays as it is. Tap it only while you are at the delivery address.</div>
     ${Q.needLocation ? '<div class="note">Tap "Use my location" so we can work out your delivery fee.</div>' : ''}
     <label>Instructions for the rider (optional)</label><input id="rn" maxlength="200" placeholder="e.g. Call me at the gate" value="${esc(keep.rn ?? '')}">` : `<div class="note">You will collect this order from the shop. The address is shown after you place the order.</div>`}
     <label>Note to the shop (optional)</label><input id="nt" maxlength="200" placeholder="e.g. No pepper" value="${esc(keep.nt ?? '')}">
