@@ -69,6 +69,8 @@ Everybody signs up once as a **customer** (name, email, phone, password) and log
 
 Without a key, address search and "use my current location" use free OpenStreetMap data, which is weak on Nigerian streets. With a Google Maps key you get HeyFood-quality results. Paste the key in **Admin → Settings → Google Maps key** (no redeploy needed), or set the `GOOGLE_MAPS_KEY` environment variable. In Google Cloud: create a project, turn on billing, enable **Places API (New)** and **Geocoding API**, create an API key, and restrict it to your site (HTTP referrers, e.g. `https://ojago.onrender.com/*`) and to those two APIs. As of December 2026 Google gives 10,000 free requests per month for each of these services (address search, place details, geocoding), then charges per 1,000. Check the current prices at developers.google.com/maps/billing-and-pricing. Set a budget alert and a daily quota cap in Google Cloud to be safe. If Google ever fails, the site falls back to the free search automatically.
 
+**No credit card? Use Geoapify.** Sign up free at geoapify.com (no card, 3,000 requests a day, commercial use allowed, with a small "Powered by Geoapify" credit that OjaGo shows for you), create a project, and paste its API key in **Admin → Settings → Geoapify key** (or set `GEOAPIFY_KEY`). Order of use: Google key, then Geoapify key, then the basic free search. Long pasted addresses are retried in shorter forms (dropping estate and plot numbers), and buyers can always choose "Use this address as I typed it".
+
 ## Order flow (money goes through you, like HeyFood)
 
 1. Customer logs in, picks **Delivery** or **Pickup**, and sees Subtotal, **Service fee** (default 15%), Delivery fee and Total. One shop per order.

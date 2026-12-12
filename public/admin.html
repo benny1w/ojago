@@ -135,7 +135,7 @@ async function payouts() {
 }
 
 async function settings() {
-  const { deliveryFee, perKm, supportWhatsapp, googleKey, serviceFeePercent, platformBank: pb } = await A('/api/admin/settings');
+  const { deliveryFee, perKm, supportWhatsapp, googleKey, geoapifyKey, serviceFeePercent, platformBank: pb } = await A('/api/admin/settings');
   $('#body').innerHTML = `<div class="box"><h3 style="margin-top:0">Where buyers pay you</h3>
     <p class="mut">Buyers transfer the full order total to this account. Nobody can place an order until this is filled in.</p>
     <label>Bank name</label><input id="pbn" value="${esc(pb.bankName)}"><div class="two"><div><label>Account number</label><input id="pan" value="${esc(pb.accountNumber)}"></div><div><label>Account name</label><input id="pac" value="${esc(pb.accountName)}"></div></div>
@@ -160,6 +160,10 @@ async function settings() {
     <p class="mut">Paste your Google Maps API key to get HeyFood-quality address search and "use my current location". Leave it empty to use the free OpenStreetMap search. Restrict the key to your website address in Google Cloud so nobody can misuse it.</p>
     <label for="gk">API key</label><input id="gk" value="${esc(googleKey)}" placeholder="AIza…" autocomplete="off">
     <button class="btn" id="savegk" style="margin-top:12px">Save key</button></div>
+    <div class="box"><h3 style="margin-top:0">Geoapify key (better addresses, no card needed)</h3>
+    <p class="mut">Free address search from geoapify.com. No credit card. Sign up, create a project, and paste the API key here. It is used when there is no Google key. Leave it empty to use the basic free search.</p>
+    <label for="gy">API key</label><input id="gy" value="${esc(geoapifyKey)}" placeholder="Paste your Geoapify key" autocomplete="off">
+    <button class="btn" id="savegy" style="margin-top:12px">Save key</button></div>
     <div class="box" style="border-color:var(--bad)"><h3 style="margin-top:0">Delete all test data</h3>
     <p class="mut">Removes every account, shop, rider, product, order and payout record. Your settings (bank account, service fee, delivery fee) stay. This cannot be undone.</p>
     <label>Type DELETE to confirm</label><input id="rst" autocomplete="off"><button class="btn red" id="reset" style="margin-top:12px">Delete everything</button></div>`;
@@ -169,6 +173,7 @@ async function settings() {
   $('#savepct').onclick = () => save({ serviceFeePercent: $('#pct').value }, 'Service fee saved');
   $('#savekm').onclick = () => save({ perKm: $('#perkm').value }, 'Price per km saved');
   $('#savegk').onclick = () => save({ googleKey: $('#gk').value }, 'Google key saved');
+  $('#savegy').onclick = () => save({ geoapifyKey: $('#gy').value }, 'Geoapify key saved');
   $('#savewa').onclick = () => save({ supportWhatsapp: $('#swa').value }, 'Number saved');
   $('#savefee').onclick = () => save({ deliveryFee: $('#fee').value }, 'Delivery fee saved');
 }

@@ -29,7 +29,7 @@
 <div id="modal" class="modal hidden"><div class="sheet" id="sheet"></div></div>
 <script src="/app.js"></script>
 <script>
-let CONFIG = { siteName: 'OjaGo', deliveryFee: 1500, serviceFeePercent: 15, ordersOpen: true, googleKey: '' }, PRODUCTS = [], cat = '', query = '';
+let CONFIG = { siteName: 'OjaGo', deliveryFee: 1500, serviceFeePercent: 15, ordersOpen: true, googleKey: '', geoapifyKey: '' }, PRODUCTS = [], cat = '', query = '';
 let cart = {};
 try { cart = JSON.parse(localStorage.getItem('cart') || '{}'); } catch {}
 const sp = new URLSearchParams(location.search);
@@ -122,9 +122,45 @@ async function googleReverse(c) {
   const street = [g('street_number'), g('route')].filter(Boolean).join(' ');
   return { title: street || res.formatted_address.split(',')[0], text: res.formatted_address, lat: c.lat, lng: c.lng };
 }
-async function searchAddress(q, bias) {
-  if (GK()) { try { return await googleSearch(q, bias); } catch (e) { console.warn('Google search failed, using free search:', e.message); } }
+// Geoapify (free, no card): autocomplete + reverse geocoding, results come with coordinates.
+const YK = () => CONFIG.geoapifyKey;
+function fmtGeo(p, c) {
+  const title = p.address_line1 || p.name || p.street || p.suburb || p.city || 'Selected place';
+  const text = p.formatted || uniq([title, p.address_line2]).join(', ');
+  return { title, text, lat: p.lat != null ? p.lat : c.lat, lng: p.lon != null ? p.lon : c.lng };
+}
+async function geoapifySearch(q, bias) {
+  const u = `https://api.geoapify.com/v1/geocode/autocomplete?text=${encodeURIComponent(q)}&filter=countrycode:ng&limit=6&lang=en${bias ? `&bias=proximity:${bias.lng},${bias.lat}` : ''}&apiKey=${encodeURIComponent(YK())}`;
+  const r = await fetch(u, { signal: AbortSignal.timeout(8000) });
+  const j = await r.json(); if (!r.ok) throw new Error(j.message || 'Geoapify search failed');
+  return (j.features || []).map(f => { const p = f.properties || {}; if (p.lat == null && f.geometry) { p.lon = f.geometry.coordinates[0]; p.lat = f.geometry.coordinates[1]; } return fmtGeo(p, {}); }).filter(x => x.lat != null);
+}
+async function geoapifyReverse(c) {
+  const r = await fetch(`https://api.geoapify.com/v1/geocode/reverse?lat=${c.lat}&lon=${c.lng}&lang=en&apiKey=${encodeURIComponent(YK())}`, { signal: AbortSignal.timeout(8000) });
+  const j = await r.json(); if (!r.ok) throw new Error(j.message || 'Geoapify failed');
+  const f = (j.features || [])[0]; if (!f) return null;
+  const x = fmtGeo(f.properties || {}, c); x.lat = c.lat; x.lng = c.lng; return x;
+}
+async function searchOnce(q, bias) {
+  if (GK()) { try { return await googleSearch(q, bias); } catch (e) { console.warn('Google search failed, using next search:', e.message); } }
+  if (YK()) { try { return await geoapifySearch(q, bias); } catch (e) { console.warn('Geoapify search failed, using free search:', e.message); } }
   return searchPhoton(q, bias);
+}
+// Long pasted addresses ("GRA estate, plot 11 Bcos Road, Basorun Rd, Ibadan 200258, Oyo, Nigeria") rarely match whole.
+// Try the full text first, then shorter versions (dropping the estate/plot part from the front), keeping what the person typed.
+async function searchAddress(q, bias) {
+  const clean = q.replace(/\bnigeria\b/ig, '').replace(/\b\d{6}\b/g, '').replace(/\s+/g, ' ');
+  const parts = clean.split(',').map(x => x.trim()).filter(Boolean);
+  const bare = parts.map(x => x.replace(/^(plot|no\.?|block|house|flat)?\s*\d+[a-z]?\s+/i, ''));
+  const tries = [q];
+  for (let i = 0; i < parts.length - 1 && tries.length < 5; i++) { tries.push(parts.slice(i).join(', ')); const b = bare.slice(i).join(', '); if (b !== parts.slice(i).join(', ')) tries.push(b); }
+  const seen = new Set();
+  for (let i = 0; i < tries.length; i++) {
+    const t = tries[i]; if (seen.has(t) || t.length < 3) continue; seen.add(t);
+    let res = []; try { res = await searchOnce(t, bias); } catch (e) { if (i === 0) throw e; }
+    if (res.length) return i === 0 ? res : res.map(r => ({ ...r, near: true, typed: q }));
+  }
+  return [];
 }
 async function searchPhoton(q, bias) {
   const u = `https://photon.komoot.io/api/?lang=en&limit=6&bbox=2.6,4.2,14.7,13.9&q=${encodeURIComponent(q)}${bias ? `&lat=${bias.lat}&lon=${bias.lng}` : ''}`;
@@ -133,6 +169,7 @@ async function searchPhoton(q, bias) {
 }
 async function addressFor(c) {
   if (GK()) { try { const a = await googleReverse(c); if (a) return a; } catch (e) { console.warn('Google geocoding failed:', e.message); } }
+  if (YK()) { try { const a = await geoapifyReverse(c); if (a && a.text) return a; } catch (e) { console.warn('Geoapify reverse failed:', e.message); } }
   try {
     const r = await fetch(`https://photon.komoot.io/reverse?lang=en&lat=${c.lat}&lon=${c.lng}`, { signal: AbortSignal.timeout(7000) });
     const f = ((await r.json()).features || [])[0];
@@ -159,6 +196,7 @@ async function openAddressSheet() {
     openModal(`<h2 style="margin:0">Select address</h2>
       <input id="adq" placeholder="📍 Search for your street or area" autocomplete="off" style="margin-top:12px;border-radius:99px">
       <div id="adr"></div>
+      ${YK() && !GK() ? '<div class="mut" style="font-size:.72rem;text-align:right">Address search by <a href="https://www.geoapify.com/" target="_blank" rel="noopener">Geoapify</a></div>' : ''}
       <button class="btn ghost block" id="adc" style="margin:10px 0;justify-content:space-between;text-align:left"><span>🧭 <b>Use your current location</b></span><span>›</span></button>
       ${saved.length ? `<h3 style="margin:14px 0 6px;color:var(--mut)">Saved addresses</h3>${saved.map(a => `<div class="box" style="margin:6px 0;cursor:pointer" data-sa="${a.id}"><div class="row"><b>${ICON[a.label] || '📍'} ${esc(a.label)}</b><button class="btn ghost sm" data-del="${a.id}" aria-label="Delete">🗑</button></div><div class="mut">${esc(a.text)}</div></div>`).join('')}` : ''}`);
     let t = null;
@@ -169,8 +207,9 @@ async function openAddressSheet() {
         $('#adr').innerHTML = '<div class="mut" style="padding:8px">Searching…</div>';
         try {
           const res = await searchAddress(q, COORDS);
-          $('#adr').innerHTML = res.length ? res.map((r, i) => `<div class="box" style="margin:6px 0;cursor:pointer" data-r="${i}"><b>${esc(r.title)}</b><div class="mut">${esc(r.text)}</div></div>`).join('') : '<div class="mut" style="padding:8px">No match. Try a nearby street or area, or use your current location.</div>';
-          $$('[data-r]').forEach(b => b.onclick = async () => { let r = res[b.dataset.r]; try { if (r.placeId) r = await googleResolve(r); } catch (e) { return toast(e.message, true); } confirm_(r, 'SELECTED ADDRESS'); });
+          $('#adr').innerHTML = (res.length ? (res[0].near ? '<div class="mut" style="padding:6px 2px">Closest match to your street or area. You can add your house number on the next screen.</div>' : '') + res.map((r, i) => `<div class="box" style="margin:6px 0;cursor:pointer" data-r="${i}"><b>${esc(r.title)}</b><div class="mut">${esc(r.near ? r.typed : r.text)}</div></div>`).join('') : '<div class="mut" style="padding:8px">No match for that exact address.</div>') + `<div class="box" style="margin:6px 0;cursor:pointer" data-typed="1"><b>Use this address as I typed it</b><div class="mut">${esc(q)}</div></div>`;
+          $$('[data-typed]').forEach(b => b.onclick = () => confirm_({ title: q.split(',')[0].trim() || 'My address', text: q, lat: COORDS ? COORDS.lat : null, lng: COORDS ? COORDS.lng : null, unknown: !COORDS, typed: true }, 'YOUR ADDRESS'));
+          $$('[data-r]').forEach(b => b.onclick = async () => { let r = res[b.dataset.r]; try { if (r.placeId) r = await googleResolve(r); } catch (e) { return toast(e.message, true); } confirm_(r.near ? { ...r, text: r.typed } : r, 'SELECTED ADDRESS'); });
         } catch { $('#adr').innerHTML = '<div class="mut" style="padding:8px">Search is not available right now. Use your current location or type your address in the cart.</div>'; }
       }, 400);
     };
@@ -191,7 +230,7 @@ async function openAddressSheet() {
     openModal(`<div class="row" style="justify-content:flex-start;gap:8px"><button class="btn ghost sm" id="adx">‹ Back</button><h2 style="margin:0">Select address</h2></div>
       <div class="mut" style="margin:14px 0 4px;color:var(--ok,#0a8f3c);font-weight:700">${head}</div>
       <div style="font-size:1.25rem;font-weight:800">${esc(a.title)}</div>
-      ${a.unknown ? '<div class="note">We could not find the street name for this spot. Type your address below. Your map position is saved, so the delivery fee is still worked out.</div>' : ''}
+      ${a.unknown ? `<div class="note">${a.typed ? 'We could not place this address on the map. Tap Back and use your current location while you are at the delivery spot, so we can work out the delivery fee.' : 'We could not find the street name for this spot. Type your address below. Your map position is saved, so the delivery fee is still worked out.'}</div>` : ''}
       <label>Address (edit it, add your house number or a landmark)</label><textarea id="adt">${esc(a.text)}</textarea>
       <label>Address label</label><div class="seg" id="adl">${['Home', 'Work', 'School', 'Other'].map(l => `<button type="button" data-l="${l}" class="${l === label ? 'on' : ''}">${ICON[l]} ${l}</button>`).join('')}</div>
       <button class="btn green block" id="adok" style="margin-top:14px">Select this address</button>`);
