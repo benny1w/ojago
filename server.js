@@ -352,7 +352,7 @@ route('POST', '/api/orders/:code/paid', ({ auth, params }) => {
 }, 'user');
 
 // accounts: everyone signs up as a customer, then can also become a vendor or a rider
-const userSelf = u => ({ id: u.id, name: u.name, email: u.email, phone: u.phone, address: u.address || '', isVendor: !!u.vendorId, isRider: !!u.riderId });
+const userSelf = u => ({ id: u.id, name: u.name, email: u.email, phone: u.phone, address: u.address || '', addresses: u.addresses || [], isVendor: !!u.vendorId, isRider: !!u.riderId });
 const bankFrom = bk => ({ bankName: str((bk || {}).bankName, 60), accountNumber: str((bk || {}).accountNumber, 20), accountName: str((bk || {}).accountName, 80) });
 route('POST', '/api/user/signup', ({ body, ip }) => {
   if (limited(ip, 'auth', 10, 600000)) fail(429, 'Too many attempts, try again later');
@@ -381,6 +381,22 @@ route('POST', '/api/user/profile', ({ auth, body }) => {
   const u = db.users.find(u => u.id === auth.id);
   u.name = str(body.name, 80) || u.name; u.address = str(body.address, 240);
   save(); return { user: userSelf(u) };
+}, 'user');
+route('POST', '/api/user/addresses', ({ auth, body }) => {
+  const u = db.users.find(u => u.id === auth.id);
+  const text = str(body.text, 240), label = ['Home', 'Work', 'School', 'Other'].includes(body.label) ? body.label : 'Other', c = readCoords(body);
+  if (text.length < 4) fail(400, 'Enter the address');
+  u.addresses = u.addresses || [];
+  const old = u.addresses.find(a => a.text.toLowerCase() === text.toLowerCase() && a.label === label);
+  if (old) { if (c) { old.lat = c.lat; old.lng = c.lng; } }
+  else u.addresses.unshift({ id: uid(4), label, text, lat: c ? c.lat : null, lng: c ? c.lng : null });
+  u.addresses = u.addresses.slice(0, 10);
+  save(); return { addresses: u.addresses };
+}, 'user');
+route('DELETE', '/api/user/addresses/:id', ({ auth, params }) => {
+  const u = db.users.find(u => u.id === auth.id);
+  u.addresses = (u.addresses || []).filter(a => a.id !== params.id);
+  save(); return { addresses: u.addresses };
 }, 'user');
 route('GET', '/api/user/orders', ({ auth }) => ({ orders: db.orders.filter(o => o.userId === auth.id).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 50).map(buyerView) }), 'user');
 route('POST', '/api/user/become-vendor', ({ auth, body }) => {

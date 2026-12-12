@@ -89,20 +89,93 @@ function addToCart(p) {
 let METHOD = localStorage.getItem('method') === 'pickup' ? 'pickup' : 'delivery';
 let COORDS = null; try { COORDS = JSON.parse(sessionStorage.getItem('coords') || 'null'); } catch {}
 let FORCE_ADDR = null;
-// Turns the GPS position into a street address (OpenStreetMap Nominatim). If it fails, the typed address is left alone.
+// Address search and "where am I" use free OpenStreetMap data (Photon and Nominatim). Street detail in Nigeria depends on OSM coverage.
+const uniq = a => a.filter((x, i) => x && a.findIndex(y => y && y.toLowerCase() === x.toLowerCase()) === i);
+function fmtPhoton(f) {
+  const p = f.properties || {}, street = [p.housenumber, p.street].filter(Boolean).join(' ');
+  const title = street || p.name || p.district || p.city || 'Selected place';
+  const full = uniq([p.name !== title ? p.name : '', street, p.district || p.locality, p.city, p.state]).join(', ');
+  return { title, text: full || title, lat: f.geometry.coordinates[1], lng: f.geometry.coordinates[0] };
+}
+async function searchAddress(q, bias) {
+  const u = `https://photon.komoot.io/api/?lang=en&limit=6&bbox=2.6,4.2,14.7,13.9&q=${encodeURIComponent(q)}${bias ? `&lat=${bias.lat}&lon=${bias.lng}` : ''}`;
+  const r = await fetch(u, { signal: AbortSignal.timeout(8000) });
+  return ((await r.json()).features || []).map(fmtPhoton);
+}
 async function addressFor(c) {
+  try {
+    const r = await fetch(`https://photon.komoot.io/reverse?lang=en&lat=${c.lat}&lon=${c.lng}`, { signal: AbortSignal.timeout(7000) });
+    const f = ((await r.json()).features || [])[0];
+    if (f) { const x = fmtPhoton(f); if (x.text) return x; }
+  } catch {}
   try {
     const r = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&addressdetails=1&lat=${c.lat}&lon=${c.lng}`, { headers: { 'Accept-Language': 'en' }, signal: AbortSignal.timeout(7000) });
     const a = (await r.json()).address || {};
-    const parts = [[a.house_number, a.road].filter(Boolean).join(' '), a.neighbourhood || a.suburb || a.quarter, a.city || a.town || a.village || a.county, a.state].filter(Boolean);
-    return parts.length ? parts.join(', ') : null;
+    const street = [a.house_number, a.road].filter(Boolean).join(' ');
+    const text = uniq([street, a.neighbourhood || a.suburb || a.quarter, a.city || a.town || a.village || a.county, a.state]).join(', ');
+    return text ? { title: street || text, text, lat: c.lat, lng: c.lng } : null;
   } catch { return null; }
 }
-function useMyLocation(then) {
-  if (!navigator.geolocation) return toast('Your browser cannot share location', true);
-  toast('Getting your location…');
-  navigator.geolocation.getCurrentPosition(async p => { COORDS = { lat: p.coords.latitude, lng: p.coords.longitude }; try { sessionStorage.setItem('coords', JSON.stringify(COORDS)); } catch {} FORCE_ADDR = await addressFor(COORDS); then(); },
-    () => toast('Could not get your location. Allow location access in your browser.', true), { enableHighAccuracy: true, timeout: 15000 });
+const ICON = { Home: '🏠', Work: '💼', School: '🎓', Other: '📍' };
+function setAddress(a) {
+  COORDS = a.lat != null ? { lat: a.lat, lng: a.lng } : COORDS;
+  try { sessionStorage.setItem('coords', JSON.stringify(COORDS)); } catch {}
+  FORCE_ADDR = a.text;
+}
+// Like HeyFood: search, use current location, or pick a saved address. Then confirm, label it and select.
+async function openAddressSheet() {
+  let saved = (ME && ME.addresses) || [];
+  const home = () => {
+    openModal(`<div class="row"><h2 style="margin:0">Select address</h2><button class="btn ghost sm" id="adx">✕</button></div>
+      <input id="adq" placeholder="📍 Search for your street or area" autocomplete="off" style="margin-top:12px;border-radius:99px">
+      <div id="adr"></div>
+      <button class="btn ghost block" id="adc" style="margin:10px 0;justify-content:space-between;text-align:left"><span>🧭 <b>Use your current location</b></span><span>›</span></button>
+      ${saved.length ? `<h3 style="margin:14px 0 6px;color:var(--mut)">Saved addresses</h3>${saved.map(a => `<div class="box" style="margin:6px 0;cursor:pointer" data-sa="${a.id}"><div class="row"><b>${ICON[a.label] || '📍'} ${esc(a.label)}</b><button class="btn ghost sm" data-del="${a.id}" aria-label="Delete">🗑</button></div><div class="mut">${esc(a.text)}</div></div>`).join('')}` : ''}`);
+    $('#adx').onclick = () => openCart();
+    let t = null;
+    $('#adq').oninput = () => {
+      clearTimeout(t); const q = $('#adq').value.trim();
+      if (q.length < 3) { $('#adr').innerHTML = ''; return; }
+      t = setTimeout(async () => {
+        $('#adr').innerHTML = '<div class="mut" style="padding:8px">Searching…</div>';
+        try {
+          const res = await searchAddress(q, COORDS);
+          $('#adr').innerHTML = res.length ? res.map((r, i) => `<div class="box" style="margin:6px 0;cursor:pointer" data-r="${i}"><b>${esc(r.title)}</b><div class="mut">${esc(r.text)}</div></div>`).join('') : '<div class="mut" style="padding:8px">No match. Try a nearby street or area, or use your current location.</div>';
+          $$('[data-r]').forEach(b => b.onclick = () => confirm_(res[b.dataset.r], 'SELECTED ADDRESS'));
+        } catch { $('#adr').innerHTML = '<div class="mut" style="padding:8px">Search is not available right now. Use your current location or type your address in the cart.</div>'; }
+      }, 400);
+    };
+    $('#adc').onclick = () => {
+      if (!navigator.geolocation) return toast('Your browser cannot share location', true);
+      $('#adc').disabled = true; $('#adc').innerHTML = 'Finding you…';
+      navigator.geolocation.getCurrentPosition(async p => {
+        const c = { lat: p.coords.latitude, lng: p.coords.longitude };
+        const a = await addressFor(c);
+        confirm_(a ? { ...a, lat: c.lat, lng: c.lng } : { title: 'Your current location', text: '', lat: c.lat, lng: c.lng, unknown: true }, 'YOUR CURRENT LOCATION');
+      }, () => { toast('Could not get your location. Allow location access in your browser.', true); home(); }, { enableHighAccuracy: true, timeout: 15000 });
+    };
+    $$('[data-sa]').forEach(b => b.onclick = e => { if (e.target.closest('[data-del]')) return; const a = saved.find(x => x.id === b.dataset.sa); setAddress(a); openCart(); });
+    $$('[data-del]').forEach(b => b.onclick = async () => { try { const d = await api('/api/user/addresses/' + b.dataset.del, { method: 'DELETE', token: getToken() }); saved = ME.addresses = d.addresses; home(); } catch (e) { toast(e.message, true); } });
+  };
+  const confirm_ = (a, head) => {
+    let label = 'Home';
+    openModal(`<div class="row"><h2 style="margin:0">Select address</h2><button class="btn ghost sm" id="adx">✕</button></div>
+      <div class="mut" style="margin:14px 0 4px;color:var(--ok,#0a8f3c);font-weight:700">${head}</div>
+      <div style="font-size:1.25rem;font-weight:800">${esc(a.title)}</div>
+      ${a.unknown ? '<div class="note">We could not find the street name for this spot. Type your address below. Your map position is saved, so the delivery fee is still worked out.</div>' : ''}
+      <label>Address (edit it, add your house number or a landmark)</label><textarea id="adt">${esc(a.text)}</textarea>
+      <label>Address label</label><div class="seg" id="adl">${['Home', 'Work', 'School', 'Other'].map(l => `<button type="button" data-l="${l}" class="${l === label ? 'on' : ''}">${ICON[l]} ${l}</button>`).join('')}</div>
+      <button class="btn green block" id="adok" style="margin-top:14px">Select this address</button>`);
+    $('#adx').onclick = home;
+    $$('#adl button').forEach(b => b.onclick = () => { label = b.dataset.l; $$('#adl button').forEach(x => x.classList.toggle('on', x === b)); });
+    $('#adok').onclick = async () => {
+      const text = $('#adt').value.trim(); if (text.length < 4) return toast('Enter your address', true);
+      const addr = { label, text, lat: a.lat, lng: a.lng };
+      try { if (ME) { const d = await api('/api/user/addresses', { method: 'POST', token: getToken(), body: addr }); ME.addresses = d.addresses; } } catch {}
+      setAddress(addr); openCart();
+    };
+  };
+  home();
 }
 function feesFor(sub, deliveryFee) {
   const service = Math.round(sub * (CONFIG.serviceFeePercent || 0) / 100);
@@ -128,10 +201,9 @@ async function openCart() {
     <label>Your name</label><input id="bn" value="${esc(keep.bn ?? b.name ?? '')}">
     <label>Phone (WhatsApp)</label><input id="bp" type="tel" value="${esc(keep.bp ?? b.phone ?? '')}">
     ${METHOD === 'delivery' ? `<label>Delivery address</label><textarea id="ba">${esc(keep.ba ?? b.address ?? '')}</textarea>
-    <div class="row" style="justify-content:flex-start;gap:10px;margin:8px 0"><button class="btn ghost sm" id="loc" type="button">📍 ${COORDS ? 'Update my location' : 'Use my location'}</button></div>
+    <div class="row" style="justify-content:flex-start;gap:10px;margin:8px 0"><button class="btn ghost sm" id="loc" type="button">📍 ${COORDS ? 'Change address' : 'Choose address on map'}</button></div>
     ${Q.km != null ? `<div class="note" style="margin:0 0 8px"><b>${Q.km} km</b> from the shop · delivery ${naira(Q.deliveryFee)}</div>` : COORDS ? '<div class="mut" style="margin-bottom:8px">This shop has not set its location yet, so only the base delivery fee applies.</div>' : ''}
-    <div class="mut" style="font-size:12px;margin:-4px 0 6px">Tapping the button fills in your address from where you are standing and works out the distance. You can still edit the address. Use it only at the delivery address.</div>
-    ${Q.needLocation ? '<div class="note">Tap "Use my location" so we can work out your delivery fee.</div>' : ''}
+    ${Q.needLocation ? '<div class="note">Choose your delivery address (search, saved, or current location) so we can work out your delivery fee.</div>' : ''}
     <label>Instructions for the rider (optional)</label><input id="rn" maxlength="200" placeholder="e.g. Call me at the gate" value="${esc(keep.rn ?? '')}">` : `<div class="note">You will collect this order from the shop. The address is shown after you place the order.</div>`}
     <label>Note to the shop (optional)</label><input id="nt" maxlength="200" placeholder="e.g. No pepper" value="${esc(keep.nt ?? '')}">
     <div class="box" style="margin-top:12px">
@@ -146,7 +218,7 @@ async function openCart() {
     const c = cart[btn.dataset.id]; c.qty += Number(btn.dataset.d);
     if (c.qty < 1) delete cart[btn.dataset.id]; saveCart(); openCart();
   });
-  if ($('#loc')) $('#loc').onclick = () => useMyLocation(openCart);
+  if ($('#loc')) $('#loc').onclick = openAddressSheet;
   $('#place').onclick = async () => {
     if (!getToken()) { return openAuth('Create an account or log in to place your order.', openCart); }
     const buyer = { name: $('#bn').value, phone: $('#bp').value, address: METHOD === 'delivery' ? $('#ba').value : '' };
