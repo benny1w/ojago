@@ -51,6 +51,12 @@ async function boot() {
   if (orders.some(o => o.status === 'paid')) tab = 'orders';
   clearInterval(poll); poll = setInterval(async () => {
     try {
+      const nv = (await api('/api/vendor/me', { token })).vendor;
+      if (nv.suspended !== vendor.suspended || nv.approved !== vendor.approved) {
+        vendor = nv;
+        beepAlert(nv.suspended ? 'Your shop has been suspended. Contact support.' : nv.approved ? 'Your shop is active.' : 'Your shop is waiting for approval.');
+        draw();
+      }
       await loadOrders();
       const fresh = orders.filter(o => o.status === 'paid' && !seenPaid.has(o.id));
       fresh.forEach(o => seenPaid.add(o.id));
@@ -69,7 +75,8 @@ $('#logout').onclick = () => { setToken(null); token = null; clearInterval(poll)
 function draw() {
   const pend = orders.filter(o => o.status === 'paid' || o.status === 'accepted').length;
   app.innerHTML = `
-    ${!vendor.approved ? `<div class="note"><b>Pending approval.</b> You can add products now, but they appear on the store once an admin approves your shop.</div>` : ''}
+    ${vendor.suspended ? `<div class="note" style="border-color:var(--bad);background:#fdecea"><b>Your shop is suspended.</b> Your products are hidden from the store and you cannot make changes. Please contact support.</div>` : ''}
+    ${!vendor.approved && !vendor.suspended ? `<div class="note"><b>Pending approval.</b> You can add products now, but they appear on the store once an admin approves your shop.</div>` : ''}
     <div class="tabs"><button data-t="products" class="${tab === 'products' ? 'on' : ''}">Products (${products.length})</button><button data-t="orders" class="${tab === 'orders' ? 'on' : ''}">Orders${pend ? ' • ' + pend : ''}</button><button data-t="profile" class="${tab === 'profile' ? 'on' : ''}">Shop & payout</button></div>
     <div id="body"></div>`;
   $$('.tabs button').forEach(b => b.onclick = async () => { tab = b.dataset.t; if (tab === 'orders') await loadOrders(); draw(); });

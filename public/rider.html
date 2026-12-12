@@ -49,9 +49,11 @@ async function boot() {
 $('#logout').onclick = () => { setToken(null); token = null; clearInterval(timer); stopSharing(); unmountSupport(); const c = document.getElementById('pushchip'); if (c) c.remove(); authView(); };
 
 function alertNew(n) { beepAlert(n === 1 ? 'New delivery available!' : n + ' new deliveries!'); }
+let suspBeeped = false;
 async function refresh() {
   try {
-    rider = (await api('/api/rider/me', { token })).rider;
+    const prev = rider; rider = (await api('/api/rider/me', { token })).rider; suspBeeped = false;
+    if (prev && !!prev.suspended !== !!rider.suspended) beepAlert(rider.suspended ? 'Your rider account has been suspended. Contact support.' : 'Your rider account is active again.');
     if (rider.approved !== false && !rider.suspended) {
       av = (await api('/api/rider/available', { token })).orders;
       const fresh = av.filter(o => !seen.has(o.id)); av.forEach(o => seen.add(o.id));
@@ -63,7 +65,7 @@ async function refresh() {
     draw();
   } catch (e) {
     if (e.status === 401) { token = null; setToken(null); return authView(); }
-    if (e.status === 403) { app.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+    if (e.status === 403) { if (!suspBeeped && /suspended/i.test(e.message)) { suspBeeped = true; beepAlert('Your rider account has been suspended. Contact support.'); } app.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
   }
 }
 

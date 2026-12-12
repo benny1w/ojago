@@ -559,9 +559,17 @@ route('GET', '/api/admin/vendors', () => ({ vendors: db.vendors.map(v => ({ ...v
 route('POST', '/api/admin/vendors/:id', ({ params, body }) => {
   const v = db.vendors.find(v => v.id === params.id);
   if (!v) fail(404, 'Vendor not found');
+  const wasA = v.approved, wasS = v.suspended;
   if (typeof body.approved === 'boolean') v.approved = body.approved;
   if (typeof body.suspended === 'boolean') v.suspended = body.suspended;
-  save(); return { vendor: vendorSelf(v) };
+  save();
+  const vu = db.users.find(u => u.vendorId === v.id);
+  if (vu) {
+    if (!wasS && v.suspended) notify('u:' + vu.id, 'Shop suspended', 'Your shop has been suspended. Your products are hidden. Contact support.', '/vendor');
+    else if (wasS && !v.suspended) notify('u:' + vu.id, 'Shop active again', 'Your shop is active again and your products are back on the store.', '/vendor');
+    else if (!wasA && v.approved) notify('u:' + vu.id, 'Shop approved', 'Your shop is approved. Your products are now on the store.', '/vendor');
+  }
+  return { vendor: vendorSelf(v) };
 }, 'admin');
 route('GET', '/api/admin/products', () => ({ products: db.products.map(p => ({ ...p, vendorName: (db.vendors.find(v => v.id === p.vendorId) || {}).name })).sort((a, b) => b.createdAt.localeCompare(a.createdAt)) }), 'admin');
 route('POST', '/api/admin/products/:id', ({ params, body }) => {
@@ -636,9 +644,17 @@ route('GET', '/api/admin/riders', () => ({ riders: db.riders.map(r => ({ ...ride
 route('POST', '/api/admin/riders/:id', ({ params, body }) => {
   const r = db.riders.find(r => r.id === params.id);
   if (!r) fail(404, 'Rider not found');
+  const wasA = r.approved, wasS = r.suspended;
   if (typeof body.approved === 'boolean') r.approved = body.approved;
   if (typeof body.suspended === 'boolean') r.suspended = body.suspended;
-  save(); return { rider: riderSelf(r) };
+  save();
+  const ru = db.users.find(u => u.riderId === r.id);
+  if (ru) {
+    if (!wasS && r.suspended) notify('u:' + ru.id, 'Rider account suspended', 'Your rider account has been suspended. Contact support.', '/rider');
+    else if (wasS && !r.suspended) notify('u:' + ru.id, 'Rider account active again', 'You can accept deliveries again.', '/rider');
+    else if (wasA === false && r.approved) notify('u:' + ru.id, 'Rider account approved', 'You can now accept deliveries.', '/rider');
+  }
+  return { rider: riderSelf(r) };
 }, 'admin');
 
 route('GET', '/api/admin/payouts', () => {
@@ -930,6 +946,7 @@ const server = http.createServer(async (req, res) => {
         const params = {}; r.keys.forEach((k, i) => params[k] = m[i + 1]);
         let auth = null;
         if (r.auth) { auth = getAuth(req, r.auth); if (!auth || auth.type !== r.auth) fail(401, 'Please log in'); }
+        if (auth && auth.type === 'vendor' && req.method !== 'GET') { const sv = db.vendors.find(v => v.id === auth.id); if (sv && sv.suspended) fail(403, 'Your shop is suspended, so you cannot make changes. Contact support.'); }
         const body = ['POST', 'PUT'].includes(req.method) ? await readBody(req, 6 * 1024 * 1024) : {};
         const out = await r.handler({ req, params, query: Object.fromEntries(url.searchParams), body, auth, ip });
         return sendJson(res, 200, out);
