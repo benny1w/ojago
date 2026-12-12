@@ -271,15 +271,21 @@ function orderForRider(o) {
 route('GET', '/api/config', () => ({ siteName: SITE_NAME, googleKey: (db.settings || {}).googleKey || process.env.GOOGLE_MAPS_KEY || '', geoapifyKey: (db.settings || {}).geoapifyKey || process.env.GEOAPIFY_KEY || '', supportWhatsapp: (db.settings || {}).supportWhatsapp || '', deliveryFee: getFee(), perKm: getPerKm(), serviceFeePercent: getPct(), ordersOpen: bankReady() }));
 
 route('GET', '/api/products', ({ query }) => {
-  const q = (query.q || '').toLowerCase(), cat = query.cat || '', vendor = query.vendor || '';
-  const list = db.products
-    .filter(p => p.active && approvedVendor(p.vendorId))
+  const words = (query.q || '').toLowerCase().split(/\s+/).filter(Boolean), cat = query.cat || '', vendor = query.vendor || '';
+  const vname = id => ((db.vendors.find(v => v.id === id) || {}).name || '');
+  // Every word typed must appear in the product name, description, category or the shop name.
+  const hay = p => (p.name + ' ' + p.description + ' ' + p.category + ' ' + vname(p.vendorId)).toLowerCase();
+  const live = db.products.filter(p => p.active && approvedVendor(p.vendorId));
+  const list = live
     .filter(p => !cat || p.category === cat)
-    .filter(p => !q || (p.name + ' ' + p.description + ' ' + p.category).toLowerCase().includes(q))
+    .filter(p => !words.length || words.every(w => hay(p).includes(w)))
     .filter(p => !vendor || db.vendors.find(v => v.id === p.vendorId).slug === vendor)
     .sort((a, b) => (b.featured ? 1 : 0) - (a.featured ? 1 : 0) || b.createdAt.localeCompare(a.createdAt))
     .slice(0, 200);
-  return { products: list.map(pubProduct) };
+  // Shops whose name matches the search, so people can open a shop and see everything it sells.
+  const shops = words.length ? db.vendors.filter(v => approvedVendor(v.id) && words.every(w => (v.name + ' ' + (v.address || '')).toLowerCase().includes(w)) && live.some(p => p.vendorId === v.id))
+    .slice(0, 8).map(v => ({ name: v.name, slug: v.slug, open: isOpen(v), count: live.filter(p => p.vendorId === v.id).length })) : [];
+  return { products: list.map(pubProduct), shops };
 });
 
 route('GET', '/api/products/:id', ({ params }) => {

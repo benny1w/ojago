@@ -24,12 +24,13 @@
   <a href="/vendor">Sell on our platform →</a> &nbsp; <a href="/rider">Deliver with us →</a>
 </section>
 <div id="cats" class="chips"></div>
+<div id="shops"></div>
 <main id="grid" class="grid"></main>
 <footer style="text-align:center;padding:24px 16px;color:var(--mut)"><a href="/vendor"><b>Sell on OjaGo</b></a> &nbsp;·&nbsp; <a href="/rider"><b>Become a rider</b></a> &nbsp;·&nbsp; <a href="#" id="instLink"><b>Install app</b></a></footer>
 <div id="modal" class="modal hidden"><div class="sheet" id="sheet"></div></div>
 <script src="/app.js"></script>
 <script>
-let CONFIG = { siteName: 'OjaGo', deliveryFee: 1500, serviceFeePercent: 15, ordersOpen: true, googleKey: '', geoapifyKey: '' }, PRODUCTS = [], cat = '', query = '';
+let CONFIG = { siteName: 'OjaGo', deliveryFee: 1500, serviceFeePercent: 15, ordersOpen: true, googleKey: '', geoapifyKey: '' }, PRODUCTS = [], cat = '', query = '', SHOPS = [], shopSlug = '', shopName = '';
 let cart = {};
 try { cart = JSON.parse(localStorage.getItem('cart') || '{}'); } catch {}
 const sp = new URLSearchParams(location.search);
@@ -47,15 +48,22 @@ function closeModal() { clearInterval(_trk); $('#modal').classList.add('hidden')
 $('#modal').onclick = e => { if (e.target.id === 'modal') closeModal(); };
 
 async function loadProducts() {
-  const d = await api('/api/products?q=' + encodeURIComponent(query));
-  PRODUCTS = d.products;
+  const d = await api('/api/products?q=' + encodeURIComponent(query) + (shopSlug ? '&vendor=' + encodeURIComponent(shopSlug) : ''));
+  PRODUCTS = d.products; SHOPS = d.shops || [];
   const cats = [...new Set(PRODUCTS.map(p => p.category))];
   $('#cats').innerHTML = `<button class="chip ${!cat ? 'on' : ''}" data-c="">All</button>` + cats.map(c => `<button class="chip ${cat === c ? 'on' : ''}" data-c="${esc(c)}">${esc(c)}</button>`).join('');
   $$('.chip').forEach(b => b.onclick = () => { cat = b.dataset.c; render(); loadCats(); });
   render();
 }
 function loadCats() { $$('.chip').forEach(b => b.classList.toggle('on', b.dataset.c === cat)); }
+function renderShops() {
+  const el = $('#shops');
+  if (shopSlug) { el.innerHTML = `<div class="box" style="margin:0 0 10px"><div class="row"><span>Showing everything from <b>${esc(shopName)}</b></span><button class="btn ghost sm" id="shopx">Show all shops ✕</button></div></div>`; $('#shopx').onclick = () => { shopSlug = ''; shopName = ''; loadProducts(); }; return; }
+  el.innerHTML = SHOPS.length ? `<h3 style="margin:4px 0 8px">Shops</h3><div style="display:flex;gap:10px;overflow-x:auto;padding-bottom:6px">${SHOPS.map(s => `<div class="box" data-shop="${esc(s.slug)}" data-name="${esc(s.name)}" style="min-width:150px;margin:0;cursor:pointer"><b>🏪 ${esc(s.name)}</b><div class="mut">${s.count} item${s.count === 1 ? '' : 's'} · ${s.open ? 'Open' : '<b>Closed</b>'}</div><div style="color:var(--a);font-weight:600;margin-top:4px">View shop ›</div></div>`).join('')}</div>` : '';
+  $$('[data-shop]').forEach(b => b.onclick = () => { shopSlug = b.dataset.shop; shopName = b.dataset.name; cat = ''; loadProducts(); window.scrollTo({ top: 0, behavior: 'smooth' }); });
+}
 function render() {
+  renderShops();
   const list = PRODUCTS.filter(p => !cat || p.category === cat);
   $('#grid').innerHTML = list.length ? list.map(p => `
     <div class="card pcard" data-id="${esc(p.id)}">
@@ -445,7 +453,7 @@ async function openTrackMap(code) {
 $('#cartBtn').onclick = openCart;
 $('#instLink').onclick = e => { e.preventDefault(); installApp(); };
 $('#acctBtn').onclick = () => { if (!getToken()) return $('#gate').scrollIntoView(); openAccount(); };
-let qt; $('#q').oninput = e => { clearTimeout(qt); qt = setTimeout(() => { query = e.target.value.trim(); loadProducts(); }, 250); };
+let qt; $('#q').oninput = e => { clearTimeout(qt); qt = setTimeout(() => { query = e.target.value.trim(); shopSlug = ''; shopName = ''; loadProducts(); }, 250); };
 addEventListener('popstate', () => { if (location.pathname.startsWith('/p/')) openProduct(location.pathname.slice(3)); else $('#modal').classList.add('hidden'); });
 
 function showStore(on) {
