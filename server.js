@@ -267,7 +267,7 @@ function orderForRider(o) {
   return { id: o.id, code: o.code, status: o.status, items: o.items, buyer: o.riderId ? o.buyer : { name: (o.buyer.name || '').split(' ')[0], address: o.buyer.address, lat: o.buyer.lat, lng: o.buyer.lng }, riderNote: o.riderNote, note: o.note, deliveryFee: o.deliveryFee, riderId: o.riderId, vendor: vendorPublic(v), createdAt: o.createdAt };
 }
 
-route('GET', '/api/config', () => ({ siteName: SITE_NAME, supportWhatsapp: (db.settings || {}).supportWhatsapp || '', deliveryFee: getFee(), perKm: getPerKm(), serviceFeePercent: getPct(), ordersOpen: bankReady() }));
+route('GET', '/api/config', () => ({ siteName: SITE_NAME, googleKey: (db.settings || {}).googleKey || process.env.GOOGLE_MAPS_KEY || '', supportWhatsapp: (db.settings || {}).supportWhatsapp || '', deliveryFee: getFee(), perKm: getPerKm(), serviceFeePercent: getPct(), ordersOpen: bankReady() }));
 
 route('GET', '/api/products', ({ query }) => {
   const q = (query.q || '').toLowerCase(), cat = query.cat || '', vendor = query.vendor || '';
@@ -585,7 +585,7 @@ route('POST', '/api/admin/orders/:id/cancel', ({ params }) => {
   cancelOrder(o, true); save();
   return { order: o };
 }, 'admin');
-route('GET', '/api/admin/settings', () => ({ deliveryFee: getFee(), perKm: getPerKm(), serviceFeePercent: getPct(), platformBank: getBank(), supportWhatsapp: (db.settings || {}).supportWhatsapp || '' }), 'admin');
+route('GET', '/api/admin/settings', () => ({ deliveryFee: getFee(), perKm: getPerKm(), serviceFeePercent: getPct(), platformBank: getBank(), supportWhatsapp: (db.settings || {}).supportWhatsapp || '', googleKey: (db.settings || {}).googleKey || '' }), 'admin');
 route('POST', '/api/admin/settings', ({ body }) => {
   const s = (db.settings ||= {});
   if (body.deliveryFee !== undefined) {
@@ -604,12 +604,17 @@ route('POST', '/api/admin/settings', ({ body }) => {
     s.perKm = k;
   }
   if (body.supportWhatsapp !== undefined) s.supportWhatsapp = str(body.supportWhatsapp, 20);
+  if (body.googleKey !== undefined) {
+    const k = str(body.googleKey, 100);
+    if (k && !/^[A-Za-z0-9_-]{20,}$/.test(k)) fail(400, 'That does not look like a Google API key. It is a long string that usually starts with AIza.');
+    s.googleKey = k;
+  }
   if (body.platformBank) {
     const bk = body.platformBank;
     s.platformBank = { bankName: str(bk.bankName, 60), accountNumber: str(bk.accountNumber, 20), accountName: str(bk.accountName, 80) };
   }
   save();
-  return { deliveryFee: getFee(), perKm: getPerKm(), serviceFeePercent: getPct(), platformBank: getBank(), supportWhatsapp: s.supportWhatsapp || '' };
+  return { deliveryFee: getFee(), perKm: getPerKm(), serviceFeePercent: getPct(), platformBank: getBank(), supportWhatsapp: s.supportWhatsapp || '', googleKey: s.googleKey || '' };
 }, 'admin');
 
 route('POST', '/api/admin/reset', ({ req, body }) => {

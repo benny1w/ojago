@@ -65,6 +65,10 @@ Everybody signs up once as a **customer** (name, email, phone, password) and log
 - **Install as an app (PWA):** Install app button in the account menu and the footer.
 - **Admin charts:** orders and money paid in for the last 14 days, and a Best shops table.
 
+## Google Maps for addresses (optional)
+
+Without a key, address search and "use my current location" use free OpenStreetMap data, which is weak on Nigerian streets. With a Google Maps key you get HeyFood-quality results. Paste the key in **Admin → Settings → Google Maps key** (no redeploy needed), or set the `GOOGLE_MAPS_KEY` environment variable. In Google Cloud: create a project, turn on billing, enable **Places API (New)** and **Geocoding API**, create an API key, and restrict it to your site (HTTP referrers, e.g. `https://ojago.onrender.com/*`) and to those two APIs. As of December 2026 Google gives 10,000 free requests per month for each of these services (address search, place details, geocoding), then charges per 1,000. Check the current prices at developers.google.com/maps/billing-and-pricing. Set a budget alert and a daily quota cap in Google Cloud to be safe. If Google ever fails, the site falls back to the free search automatically.
+
 ## Order flow (money goes through you, like HeyFood)
 
 1. Customer logs in, picks **Delivery** or **Pickup**, and sees Subtotal, **Service fee** (default 15%), Delivery fee and Total. One shop per order.

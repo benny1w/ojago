@@ -29,7 +29,7 @@
 <div id="modal" class="modal hidden"><div class="sheet" id="sheet"></div></div>
 <script src="/app.js"></script>
 <script>
-let CONFIG = { siteName: 'OjaGo', deliveryFee: 1500, serviceFeePercent: 15, ordersOpen: true }, PRODUCTS = [], cat = '', query = '';
+let CONFIG = { siteName: 'OjaGo', deliveryFee: 1500, serviceFeePercent: 15, ordersOpen: true, googleKey: '' }, PRODUCTS = [], cat = '', query = '';
 let cart = {};
 try { cart = JSON.parse(localStorage.getItem('cart') || '{}'); } catch {}
 const sp = new URLSearchParams(location.search);
@@ -97,12 +97,42 @@ function fmtPhoton(f) {
   const full = uniq([p.name !== title ? p.name : '', street, p.district || p.locality, p.city, p.state]).join(', ');
   return { title, text: full || title, lat: f.geometry.coordinates[1], lng: f.geometry.coordinates[0] };
 }
+// Google (when a key is set in Admin > Settings): Places Autocomplete (New) + Place Details + Geocoding. Falls back to the free OSM services if Google fails.
+const GK = () => CONFIG.googleKey;
+let gTok = null;
+async function googleSearch(q, bias) {
+  gTok = gTok || crypto.randomUUID();
+  const body = { input: q, sessionToken: gTok, includedRegionCodes: ['ng'] };
+  if (bias) body.locationBias = { circle: { center: { latitude: bias.lat, longitude: bias.lng }, radius: 30000 } };
+  const r = await fetch('https://places.googleapis.com/v1/places:autocomplete', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': GK() }, body: JSON.stringify(body), signal: AbortSignal.timeout(8000) });
+  const j = await r.json(); if (!r.ok) throw new Error((j.error && j.error.message) || 'Google search failed');
+  return (j.suggestions || []).filter(x => x.placePrediction).map(x => { const p = x.placePrediction, sf = p.structuredFormat || {}; return { title: (sf.mainText && sf.mainText.text) || p.text.text, text: p.text.text, placeId: p.placeId }; });
+}
+async function googleResolve(r) {
+  const res = await fetch(`https://places.googleapis.com/v1/places/${encodeURIComponent(r.placeId)}?sessionToken=${gTok || ''}`, { headers: { 'X-Goog-Api-Key': GK(), 'X-Goog-FieldMask': 'formattedAddress,location' }, signal: AbortSignal.timeout(8000) });
+  const j = await res.json(); gTok = null;
+  if (!res.ok || !j.location) throw new Error((j.error && j.error.message) || 'Could not open that place');
+  return { title: r.title, text: j.formattedAddress || r.text, lat: j.location.latitude, lng: j.location.longitude };
+}
+async function googleReverse(c) {
+  const r = await fetch(`https://maps.googleapis.com/maps/api/geocode/json?latlng=${c.lat},${c.lng}&key=${GK()}`, { signal: AbortSignal.timeout(8000) });
+  const j = await r.json(); const res = (j.results || []).find(x => !x.types.includes('plus_code')) || (j.results || [])[0];
+  if (!res) return null;
+  const g = t => ((res.address_components || []).find(x => x.types.includes(t)) || {}).long_name;
+  const street = [g('street_number'), g('route')].filter(Boolean).join(' ');
+  return { title: street || res.formatted_address.split(',')[0], text: res.formatted_address, lat: c.lat, lng: c.lng };
+}
 async function searchAddress(q, bias) {
+  if (GK()) { try { return await googleSearch(q, bias); } catch (e) { console.warn('Google search failed, using free search:', e.message); } }
+  return searchPhoton(q, bias);
+}
+async function searchPhoton(q, bias) {
   const u = `https://photon.komoot.io/api/?lang=en&limit=6&bbox=2.6,4.2,14.7,13.9&q=${encodeURIComponent(q)}${bias ? `&lat=${bias.lat}&lon=${bias.lng}` : ''}`;
   const r = await fetch(u, { signal: AbortSignal.timeout(8000) });
   return ((await r.json()).features || []).map(fmtPhoton);
 }
 async function addressFor(c) {
+  if (GK()) { try { const a = await googleReverse(c); if (a) return a; } catch (e) { console.warn('Google geocoding failed:', e.message); } }
   try {
     const r = await fetch(`https://photon.komoot.io/reverse?lang=en&lat=${c.lat}&lon=${c.lng}`, { signal: AbortSignal.timeout(7000) });
     const f = ((await r.json()).features || [])[0];
@@ -140,7 +170,7 @@ async function openAddressSheet() {
         try {
           const res = await searchAddress(q, COORDS);
           $('#adr').innerHTML = res.length ? res.map((r, i) => `<div class="box" style="margin:6px 0;cursor:pointer" data-r="${i}"><b>${esc(r.title)}</b><div class="mut">${esc(r.text)}</div></div>`).join('') : '<div class="mut" style="padding:8px">No match. Try a nearby street or area, or use your current location.</div>';
-          $$('[data-r]').forEach(b => b.onclick = () => confirm_(res[b.dataset.r], 'SELECTED ADDRESS'));
+          $$('[data-r]').forEach(b => b.onclick = async () => { let r = res[b.dataset.r]; try { if (r.placeId) r = await googleResolve(r); } catch (e) { return toast(e.message, true); } confirm_(r, 'SELECTED ADDRESS'); });
         } catch { $('#adr').innerHTML = '<div class="mut" style="padding:8px">Search is not available right now. Use your current location or type your address in the cart.</div>'; }
       }, 400);
     };
