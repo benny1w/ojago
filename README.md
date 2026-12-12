@@ -55,6 +55,8 @@ Everybody signs up once as a **customer** (name, email, phone, password) and log
 
 ## What else is built in
 
+- **Stars and ratings.** Buyers earn stars on finished orders of at least a set amount (default ₦3,000 of items, 1 star) and spend a set number (default 10) for money off (default ₦500). You pay for the discount out of your service fee. The shop still earns the full item price and the rider the full delivery fee. All four numbers are in Admin → Settings → Stars. Buyers can rate the shop (and rider) after an order, and averages show on products and shop cards.
+
 - **Shop open/closed:** vendors switch their shop open or closed and can set daily opening hours (Nigerian time) in **My shop → Shop & payout**. Buyers cannot order from a closed shop.
 - **Delivery fee by distance:** the fee is the base delivery fee plus a price per km, rounded up to the next ₦50 (Admin → Settings). Vendors save their shop location with one tap; buyers tap "Use my location" at checkout. A shop with no saved location only charges the base fee.
 - **Live rider map:** riders share their location while they have an active delivery. Buyers tap **Track rider** to see the shop, their address and the rider moving, with a time estimate. The map uses Leaflet and OpenStreetMap tiles from unpkg.com, which is fine for small traffic. For heavy use, switch to a paid tile provider.

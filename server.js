@@ -177,10 +177,24 @@ function readBody(req, limit) {
 const approvedVendor = id => { const v = db.vendors.find(v => v.id === id); return v && v.approved && !v.suspended ? v : null; };
 function pubProduct(p) {
   const v = db.vendors.find(v => v.id === p.vendorId);
-  return { id: p.id, name: p.name, description: p.description, price: p.price, category: p.category, images: p.images, stock: p.stock, featured: !!p.featured, vendorId: v.id, vendorName: v.name, vendorSlug: v.slug, open: isOpen(v) };
+  return { id: p.id, name: p.name, description: p.description, price: p.price, category: p.category, images: p.images, stock: p.stock, featured: !!p.featured, vendorId: v.id, vendorName: v.name, vendorSlug: v.slug, open: isOpen(v), rating: ratingOf('shop', v.id) };
 }
-function vendorSelf(v) { const { passHash, ...rest } = v; return rest; }
-function setStatus(o, status) { o.status = status; o.history.push({ status, at: now() }); onStatus(o, status); }
+// Ratings: one rating per finished order. Averages are cached until a new rating arrives.
+let ratingCache = null;
+function ratingMap() {
+  if (ratingCache) return ratingCache;
+  const m = { shop: {}, rider: {} };
+  const add = (g, id, n) => { if (!id || !n) return; const e = (g[id] ||= { sum: 0, count: 0 }); e.sum += n; e.count++; };
+  (db.ratings || []).forEach(r => { add(m.shop, r.vendorId, r.shop); add(m.rider, r.riderId, r.rider); });
+  return (ratingCache = m);
+}
+const ratingOf = (kind, id) => { const e = ratingMap()[kind][id]; return e ? { avg: Math.round(e.sum / e.count * 10) / 10, count: e.count } : null; };
+function vendorSelf(v) { const { passHash, ...rest } = v; return { ...rest, rating: ratingOf('shop', v.id) }; }
+function setStatus(o, status) {
+  o.status = status; o.history.push({ status, at: now() });
+  if (status === 'cancelled' && o.starsUsed && !o.starsRefunded) { const u = db.users.find(u => u.id === o.userId); if (u) { u.stars = (u.stars || 0) + o.starsUsed; o.starsRefunded = true; } }
+  onStatus(o, status);
+}
 
 // ---------- routes ----------
 const routes = [];
@@ -224,6 +238,13 @@ function isOpen(v) {
 }
 const hoursText = v => (v && v.hours && v.hours.from && v.hours.to ? ` Opening hours: ${v.hours.from} to ${v.hours.to}.` : '');
 const DEFAULT_PCT = 15;
+// Stars (loyalty points): earn on finished orders of at least a minimum item total, spend a set number for money off. All editable in Admin > Settings.
+function getStars() {
+  const s = db.settings || {}, n = (k, d) => (Number.isInteger(s[k]) ? s[k] : d);
+  const r = { minOrder: n('starsMinOrder', 3000), perOrder: n('starsPerOrder', 1), redeemAt: n('starsRedeemAt', 10), value: n('starsValue', 500) };
+  r.on = r.perOrder > 0 && r.redeemAt > 0 && r.value > 0;
+  return r;
+}
 const getPct = () => (db.settings && Number.isFinite(db.settings.serviceFeePercent) ? db.settings.serviceFeePercent : DEFAULT_PCT);
 const getBank = () => (db.settings && db.settings.platformBank) || { bankName: '', accountNumber: '', accountName: '' };
 const bankReady = () => { const b = getBank(); return !!(b.bankName && b.accountNumber && b.accountName); };
@@ -238,6 +259,7 @@ function buyerView(o) {
   const view = {
     code: o.code, vendorId: o.vendorId, status: o.status, method: o.method, items: o.items, subtotal: o.subtotal, serviceFee: o.serviceFee,
     deliveryFee: o.deliveryFee, distanceKm: o.distanceKm ?? null, total: o.total, note: o.note, buyerPaid: !!o.buyerPaid, vendorName: v.name,
+    discount: o.discount || 0, starsUsed: o.starsUsed || 0, starsEarned: o.starsEarned || 0, rated: !!o.rated,
     rider: riderPublic(r), history: o.history, createdAt: o.createdAt
   };
   if (o.status === 'awaiting_payment') view.payTo = getBank();
@@ -254,6 +276,11 @@ function cancelOrder(o, doRestock) {
 // When an order is finished the shop and (for delivery) the rider are owed money.
 function settle(o) {
   if (db.ledger.some(e => e.orderId === o.id)) return;
+  const st = getStars(), bu = db.users.find(u => u.id === o.userId);
+  if (bu && st.perOrder > 0 && !o.starsEarned && o.subtotal >= st.minOrder) {
+    o.starsEarned = st.perOrder; bu.stars = (bu.stars || 0) + st.perOrder;
+    notify('u:' + bu.id, `You earned ${st.perOrder} star${st.perOrder > 1 ? 's' : ''} ⭐`, `You now have ${bu.stars} stars.`, '/');
+  }
   db.ledger.push({ id: uid(5), kind: 'vendor', ownerId: o.vendorId, orderId: o.id, code: o.code, amount: o.subtotal, at: now(), paidAt: null });
   if (o.method === 'delivery' && o.riderId && o.deliveryFee > 0) db.ledger.push({ id: uid(5), kind: 'rider', ownerId: o.riderId, orderId: o.id, code: o.code, amount: o.deliveryFee, at: now(), paidAt: null });
 }
@@ -262,13 +289,13 @@ function balance(kind, id) {
   const sum = a => a.reduce((x, e) => x + e.amount, 0);
   return { earned: sum(es), paid: sum(es.filter(e => e.paidAt)), owed: sum(es.filter(e => !e.paidAt)), entries: es.slice().reverse().slice(0, 100) };
 }
-function riderSelf(r) { const { passHash, token, ...rest } = r; return rest; }
+function riderSelf(r) { const { passHash, token, ...rest } = r; return { ...rest, rating: ratingOf('rider', r.id) }; }
 function orderForRider(o) {
   const v = db.vendors.find(v => v.id === o.vendorId);
   return { id: o.id, code: o.code, status: o.status, items: o.items, buyer: o.riderId ? o.buyer : { name: (o.buyer.name || '').split(' ')[0], address: o.buyer.address, lat: o.buyer.lat, lng: o.buyer.lng }, riderNote: o.riderNote, note: o.note, deliveryFee: o.deliveryFee, riderId: o.riderId, vendor: vendorPublic(v), createdAt: o.createdAt };
 }
 
-route('GET', '/api/config', () => ({ siteName: SITE_NAME, googleKey: (db.settings || {}).googleKey || process.env.GOOGLE_MAPS_KEY || '', geoapifyKey: (db.settings || {}).geoapifyKey || process.env.GEOAPIFY_KEY || '', supportWhatsapp: (db.settings || {}).supportWhatsapp || '', deliveryFee: getFee(), perKm: getPerKm(), serviceFeePercent: getPct(), ordersOpen: bankReady() }));
+route('GET', '/api/config', () => ({ siteName: SITE_NAME, googleKey: (db.settings || {}).googleKey || process.env.GOOGLE_MAPS_KEY || '', geoapifyKey: (db.settings || {}).geoapifyKey || process.env.GEOAPIFY_KEY || '', supportWhatsapp: (db.settings || {}).supportWhatsapp || '', deliveryFee: getFee(), perKm: getPerKm(), serviceFeePercent: getPct(), ordersOpen: bankReady(), stars: getStars() }));
 
 route('GET', '/api/products', ({ query }) => {
   const words = (query.q || '').toLowerCase().split(/\s+/).filter(Boolean), cat = query.cat || '', vendor = query.vendor || '';
@@ -284,7 +311,7 @@ route('GET', '/api/products', ({ query }) => {
     .slice(0, 200);
   // Shops whose name matches the search, so people can open a shop and see everything it sells.
   const shops = words.length ? db.vendors.filter(v => approvedVendor(v.id) && words.every(w => (v.name + ' ' + (v.address || '')).toLowerCase().includes(w)) && live.some(p => p.vendorId === v.id))
-    .slice(0, 8).map(v => ({ name: v.name, slug: v.slug, open: isOpen(v), count: live.filter(p => p.vendorId === v.id).length })) : [];
+    .slice(0, 8).map(v => ({ name: v.name, slug: v.slug, open: isOpen(v), count: live.filter(p => p.vendorId === v.id).length, rating: ratingOf('shop', v.id) })) : [];
   return { products: list.map(pubProduct), shops };
 });
 
@@ -335,10 +362,18 @@ route('POST', '/api/orders', ({ auth, body, ip }) => {
   }
   const subtotal = lines.reduce((a, l) => a + l.p.price * l.qty, 0);
   const serviceFee = Math.round(subtotal * getPct() / 100);
+  // Stars: the platform pays for the discount. The shop still earns the full item price.
+  let discount = 0, starsUsed = 0;
+  if (body.useStars) {
+    const st = getStars();
+    if (!st.on) fail(400, 'Stars are not available right now');
+    if ((me.stars || 0) < st.redeemAt) fail(400, `You need ${st.redeemAt} stars to use them. You have ${me.stars || 0}.`);
+    discount = Math.min(st.value, subtotal); starsUsed = st.redeemAt; me.stars -= starsUsed;
+  }
   const o = {
     id: uid(6), code: crypto.randomBytes(3).toString('hex').toUpperCase(), vendorId, userId: me.id, buyer: { ...buyer, ...(coords && method === 'delivery' ? coords : {}) }, distanceKm, method,
     items: lines.map(l => ({ productId: l.p.id, name: l.p.name, price: l.p.price, qty: l.qty })),
-    subtotal, serviceFee, deliveryFee, total: subtotal + serviceFee + deliveryFee,
+    subtotal, serviceFee, deliveryFee, discount, starsUsed, total: subtotal + serviceFee + deliveryFee - discount,
     note: str(body.note, 200), riderNote: str(body.riderNote, 200), buyerPaid: false,
     status: 'awaiting_payment', riderId: null, src: str(body.src, 40).toLowerCase() || 'direct',
     createdAt: now(), history: [{ status: 'awaiting_payment', at: now() }]
@@ -349,6 +384,20 @@ route('POST', '/api/orders', ({ auth, body, ip }) => {
   return { order: buyerView(o) };
 }, 'user');
 
+route('POST', '/api/user/orders/:code/rate', ({ auth, params, body }) => {
+  const o = db.orders.find(o => o.code === params.code.toUpperCase() && o.userId === auth.id);
+  if (!o) fail(404, 'Order not found');
+  if (!['delivered', 'completed'].includes(o.status)) fail(400, 'You can rate an order after it is finished');
+  if (o.rated) fail(400, 'You already rated this order');
+  const star = x => { const n = parseInt(x, 10); return n >= 1 && n <= 5 ? n : 0; };
+  const shop = star(body.shop); if (!shop) fail(400, 'Pick 1 to 5 stars for the shop');
+  const rider = o.method === 'delivery' && o.riderId ? star(body.rider) : 0;
+  const u = db.users.find(u => u.id === auth.id);
+  db.ratings.push({ id: uid(5), orderId: o.id, code: o.code, userId: u.id, by: (u.name || '').split(' ')[0], vendorId: o.vendorId, riderId: rider ? o.riderId : null, shop, rider: rider || null, comment: str(body.comment, 300), at: now() });
+  o.rated = true; ratingCache = null; save();
+  return { ok: true };
+}, 'user');
+route('GET', '/api/vendor/reviews', ({ auth }) => ({ rating: ratingOf('shop', auth.id), reviews: db.ratings.filter(r => r.vendorId === auth.id).slice(-20).reverse().map(r => ({ stars: r.shop, comment: r.comment, by: r.by, at: r.at })) }), 'vendor');
 route('POST', '/api/orders/:code/paid', ({ auth, params }) => {
   const o = db.orders.find(o => o.code === params.code.toUpperCase() && o.userId === auth.id);
   if (!o) fail(404, 'Order not found');
@@ -360,7 +409,7 @@ route('POST', '/api/orders/:code/paid', ({ auth, params }) => {
 }, 'user');
 
 // accounts: everyone signs up as a customer, then can also become a vendor or a rider
-const userSelf = u => ({ id: u.id, name: u.name, email: u.email, phone: u.phone, address: u.address || '', addresses: u.addresses || [], isVendor: !!u.vendorId, isRider: !!u.riderId });
+const userSelf = u => ({ id: u.id, name: u.name, email: u.email, phone: u.phone, address: u.address || '', addresses: u.addresses || [], isVendor: !!u.vendorId, isRider: !!u.riderId, stars: u.stars || 0 });
 const bankFrom = bk => ({ bankName: str((bk || {}).bankName, 60), accountNumber: str((bk || {}).accountNumber, 20), accountName: str((bk || {}).accountName, 80) });
 route('POST', '/api/user/signup', ({ body, ip }) => {
   if (limited(ip, 'auth', 10, 600000)) fail(429, 'Too many attempts, try again later');
@@ -553,7 +602,7 @@ route('GET', '/api/admin/overview', () => {
       riders: db.riders.length, pendingRiders: db.riders.filter(r => r.approved === false).length,
       products: db.products.length, orders: db.orders.length, completed: done.length,
       awaitingConfirm: db.orders.filter(o => o.status === 'awaiting_payment' && o.buyerPaid).length,
-      sales: done.reduce((a, o) => a + o.subtotal, 0), serviceFees: done.reduce((a, o) => a + o.serviceFee, 0),
+      sales: done.reduce((a, o) => a + o.subtotal, 0), serviceFees: done.reduce((a, o) => a + o.serviceFee, 0), discounts: done.reduce((a, o) => a + (o.discount || 0), 0),
       deliveryFees: done.reduce((a, o) => a + o.deliveryFee, 0), owedVendors: owed('vendor'), owedRiders: owed('rider'),
       supportUnread: db.support.filter(m => m.from === 'user' && !m.seen).length,
       resetRequests: db.users.filter(u => u.resetRequestedAt && !u.resetDoneAt).length
@@ -601,7 +650,7 @@ route('POST', '/api/admin/orders/:id/cancel', ({ params }) => {
   cancelOrder(o, true); save();
   return { order: o };
 }, 'admin');
-route('GET', '/api/admin/settings', () => ({ deliveryFee: getFee(), perKm: getPerKm(), serviceFeePercent: getPct(), platformBank: getBank(), supportWhatsapp: (db.settings || {}).supportWhatsapp || '', googleKey: (db.settings || {}).googleKey || '', geoapifyKey: (db.settings || {}).geoapifyKey || '' }), 'admin');
+route('GET', '/api/admin/settings', () => ({ deliveryFee: getFee(), perKm: getPerKm(), serviceFeePercent: getPct(), platformBank: getBank(), supportWhatsapp: (db.settings || {}).supportWhatsapp || '', googleKey: (db.settings || {}).googleKey || '', geoapifyKey: (db.settings || {}).geoapifyKey || '', stars: getStars() }), 'admin');
 route('POST', '/api/admin/settings', ({ body }) => {
   const s = (db.settings ||= {});
   if (body.deliveryFee !== undefined) {
@@ -630,18 +679,25 @@ route('POST', '/api/admin/settings', ({ body }) => {
     if (k && !/^[A-Za-z0-9_-]{16,}$/.test(k)) fail(400, 'That does not look like a Geoapify key. It is a long string of letters and numbers.');
     s.geoapifyKey = k;
   }
+  if (body.stars) {
+    const chk = (v, min, max, label) => { const n = Number(v); if (v === '' || v === null || !Number.isInteger(n) || n < min || n > max) fail(400, `${label} must be a whole number from ${min} to ${max}`); return n; };
+    s.starsMinOrder = chk(body.stars.minOrder, 0, 1000000, 'Minimum order');
+    s.starsPerOrder = chk(body.stars.perOrder, 0, 100, 'Stars per order');
+    s.starsRedeemAt = chk(body.stars.redeemAt, 1, 1000, 'Stars needed');
+    s.starsValue = chk(body.stars.value, 0, 100000, 'Naira off');
+  }
   if (body.platformBank) {
     const bk = body.platformBank;
     s.platformBank = { bankName: str(bk.bankName, 60), accountNumber: str(bk.accountNumber, 20), accountName: str(bk.accountName, 80) };
   }
   save();
-  return { deliveryFee: getFee(), perKm: getPerKm(), serviceFeePercent: getPct(), platformBank: getBank(), supportWhatsapp: s.supportWhatsapp || '', googleKey: s.googleKey || '', geoapifyKey: s.geoapifyKey || '' };
+  return { deliveryFee: getFee(), perKm: getPerKm(), serviceFeePercent: getPct(), platformBank: getBank(), supportWhatsapp: s.supportWhatsapp || '', googleKey: s.googleKey || '', geoapifyKey: s.geoapifyKey || '', stars: getStars() };
 }, 'admin');
 
 route('POST', '/api/admin/reset', ({ req, body }) => {
   if (body.confirm !== 'DELETE') fail(400, 'Type DELETE to confirm');
   const keep = req.headers['x-token'], me = db.sessions[keep];
-  db.support = []; db.push = []; db.users = []; db.vendors = []; db.products = []; db.orders = []; db.riders = []; db.ledger = []; db.visits = {};
+  db.support = []; db.push = []; db.users = []; db.vendors = []; db.products = []; db.orders = []; db.riders = []; db.ledger = []; db.ratings = []; ratingCache = null; db.visits = {};
   db.sessions = me ? { [keep]: me } : {};
   save();
   return { ok: true };
@@ -987,6 +1043,7 @@ const server = http.createServer(async (req, res) => {
 });
 loadDb().then(() => {
   db.ledger = db.ledger || [];
+  db.ratings = db.ratings || [];
   db.settings = db.settings || {};
   db.users = db.users || [];
   db.support = db.support || [];

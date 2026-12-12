@@ -77,7 +77,7 @@ async function overview() {
     <div class="stats">
     <div class="stat"><b>${s.vendors}</b>Vendors${s.pendingVendors ? ` (${s.pendingVendors} pending)` : ''}</div>
     <div class="stat"><b>${s.riders}</b>Riders</div><div class="stat"><b>${s.products}</b>Products</div><div class="stat"><b>${s.orders}</b>Orders</div>
-    <div class="stat"><b>${naira(s.serviceFees)}</b>Service fees earned</div><div class="stat"><b>${naira(s.sales)}</b>Shop sales (finished)</div>
+    <div class="stat"><b>${naira(s.serviceFees - (s.discounts || 0))}</b>Your earnings (service fees minus star discounts)</div><div class="stat"><b>${naira(s.discounts || 0)}</b>Star discounts given</div><div class="stat"><b>${naira(s.sales)}</b>Shop sales (finished)</div>
     <div class="stat"><b>${naira(s.owedVendors)}</b>You owe vendors</div><div class="stat"><b>${naira(s.owedRiders)}</b>You owe riders</div></div>
     <div class="box"><h3 style="margin-top:0">Orders, last 14 days</h3>${barChart(daily, 'orders', n => n)}</div>
     <div class="box"><h3 style="margin-top:0">Money paid in, last 14 days</h3>${barChart(daily, 'sales', naira)}</div>
@@ -91,7 +91,7 @@ async function overview() {
 async function vendors() {
   const { vendors: list } = await A('/api/admin/vendors');
   $('#body').innerHTML = list.length ? list.map(v => `<div class="box"><div class="row"><b>${esc(v.name)}</b><span class="badge ${v.suspended ? 's-cancelled' : v.approved ? 's-delivered' : 's-awaiting_payment'}">${v.suspended ? 'Suspended' : v.approved ? 'Approved' : 'Pending'}</span></div>
-    <div class="mut">${esc(v.email)} · ${esc(v.phone)} · ${v.productCount} products · ${v.orderCount} orders<br>${esc(v.address)}<br>${esc(v.bank.bankName)} ${esc(v.bank.accountNumber)} (${esc(v.bank.accountName)})</div>
+    <div class="mut">${esc(v.email)} · ${esc(v.phone)} · ${v.productCount} products · ${v.orderCount} orders · ${v.rating ? '★ ' + v.rating.avg + ' (' + v.rating.count + ')' : 'no ratings yet'}<br>${esc(v.address)}<br>${esc(v.bank.bankName)} ${esc(v.bank.accountNumber)} (${esc(v.bank.accountName)})</div>
     <div class="row" style="justify-content:flex-start;margin-top:8px">
       <button class="btn ${v.approved ? 'ghost' : 'green'} sm" data-a="${v.id}" data-v="${!v.approved}">${v.approved ? 'Unapprove' : 'Approve'}</button>
       <button class="btn ${v.suspended ? 'ghost' : 'red'} sm" data-s="${v.id}" data-v="${!v.suspended}">${v.suspended ? 'Unsuspend' : 'Suspend'}</button></div></div>`).join('') : '<div class="empty">No vendors yet.</div>';
@@ -135,7 +135,7 @@ async function payouts() {
 }
 
 async function settings() {
-  const { deliveryFee, perKm, supportWhatsapp, googleKey, geoapifyKey, serviceFeePercent, platformBank: pb } = await A('/api/admin/settings');
+  const { deliveryFee, perKm, supportWhatsapp, googleKey, geoapifyKey, stars, serviceFeePercent, platformBank: pb } = await A('/api/admin/settings');
   $('#body').innerHTML = `<div class="box"><h3 style="margin-top:0">Where buyers pay you</h3>
     <p class="mut">Buyers transfer the full order total to this account. Nobody can place an order until this is filled in.</p>
     <label>Bank name</label><input id="pbn" value="${esc(pb.bankName)}"><div class="two"><div><label>Account number</label><input id="pan" value="${esc(pb.accountNumber)}"></div><div><label>Account name</label><input id="pac" value="${esc(pb.accountName)}"></div></div>
@@ -164,6 +164,13 @@ async function settings() {
     <p class="mut">Free address search from geoapify.com. No credit card. Sign up, create a project, and paste the API key here. It is used when there is no Google key. Leave it empty to use the basic free search.</p>
     <label for="gy">API key</label><input id="gy" value="${esc(geoapifyKey)}" placeholder="Paste your Geoapify key" autocomplete="off">
     <button class="btn" id="savegy" style="margin-top:12px">Save key</button></div>
+    <div class="box"><h3 style="margin-top:0">Stars (loyalty rewards)</h3>
+    <p class="mut">Buyers earn stars on finished orders and spend them for money off. <b>You pay for the discount</b> out of your service fee: the shop still gets the full item price and the rider the full delivery fee. Set "stars per order" to 0 to switch stars off.</p>
+    <label for="sm">Earn stars on orders of at least (₦ of items)</label><input id="sm" type="number" min="0" step="100" value="${esc(stars.minOrder)}">
+    <label for="sp">Stars earned per order</label><input id="sp" type="number" min="0" step="1" value="${esc(stars.perOrder)}">
+    <label for="sr">Stars needed to get a discount</label><input id="sr" type="number" min="1" step="1" value="${esc(stars.redeemAt)}">
+    <label for="sv2">Discount when used (₦)</label><input id="sv2" type="number" min="0" step="50" value="${esc(stars.value)}">
+    <button class="btn" id="savest" style="margin-top:12px">Save stars</button></div>
     <div class="box" style="border-color:var(--bad)"><h3 style="margin-top:0">Delete all test data</h3>
     <p class="mut">Removes every account, shop, rider, product, order and payout record. Your settings (bank account, service fee, delivery fee) stay. This cannot be undone.</p>
     <label>Type DELETE to confirm</label><input id="rst" autocomplete="off"><button class="btn red" id="reset" style="margin-top:12px">Delete everything</button></div>`;
@@ -173,6 +180,7 @@ async function settings() {
   $('#savepct').onclick = () => save({ serviceFeePercent: $('#pct').value }, 'Service fee saved');
   $('#savekm').onclick = () => save({ perKm: $('#perkm').value }, 'Price per km saved');
   $('#savegk').onclick = () => save({ googleKey: $('#gk').value }, 'Google key saved');
+  $('#savest').onclick = () => save({ stars: { minOrder: $('#sm').value, perOrder: $('#sp').value, redeemAt: $('#sr').value, value: $('#sv2').value } }, 'Stars saved');
   $('#savegy').onclick = () => save({ geoapifyKey: $('#gy').value }, 'Geoapify key saved');
   $('#savewa').onclick = () => save({ supportWhatsapp: $('#swa').value }, 'Number saved');
   $('#savefee').onclick = () => save({ deliveryFee: $('#fee').value }, 'Delivery fee saved');
@@ -226,7 +234,7 @@ async function riders() {
   const { riders: rs } = await A('/api/admin/riders');
   $('#body').innerHTML = `<div class="box"><div class="mut">Riders sign up themselves at <b>${esc(location.origin)}/rider</b>. Approve them here before they can take orders.</div></div>` +
     (rs.map(r => `<div class="box"><div class="row"><b>${esc(r.name)}</b><span class="badge ${r.suspended ? 's-cancelled' : r.approved === false ? 's-awaiting_payment' : 's-delivered'}">${r.suspended ? 'Suspended' : r.approved === false ? 'Pending' : 'Approved'}</span></div>
-    <div class="mut">${esc(r.phone)}${r.vehicle ? ' · ' + esc(r.vehicle) : ''}${r.area ? ' · ' + esc(r.area) : ''}<br>${r.bank ? esc(r.bank.bankName) + ' ' + esc(r.bank.accountNumber) + ' (' + esc(r.bank.accountName) + ')' : 'Old link rider'} · Owed ${naira(r.owed)}</div>
+    <div class="mut">${esc(r.phone)}${r.vehicle ? ' · ' + esc(r.vehicle) : ''} · ${r.rating ? '★ ' + r.rating.avg + ' (' + r.rating.count + ')' : 'no ratings yet'}${r.area ? ' · ' + esc(r.area) : ''}<br>${r.bank ? esc(r.bank.bankName) + ' ' + esc(r.bank.accountNumber) + ' (' + esc(r.bank.accountName) + ')' : 'Old link rider'} · Owed ${naira(r.owed)}</div>
     <div class="row" style="justify-content:flex-start;margin-top:8px"><button class="btn ${r.approved === false ? 'green' : 'ghost'} sm" data-a="${r.id}" data-v="${r.approved === false}">${r.approved === false ? 'Approve' : 'Unapprove'}</button>
     <button class="btn ${r.suspended ? 'ghost' : 'red'} sm" data-s="${r.id}" data-v="${!r.suspended}">${r.suspended ? 'Unsuspend' : 'Suspend'}</button></div></div>`).join('') || '<div class="empty">No riders yet.</div>');
   $$('[data-a]').forEach(b => b.onclick = async () => { await A('/api/admin/riders/' + b.dataset.a, { method: 'POST', body: { approved: b.dataset.v === 'true' } }); riders(); });

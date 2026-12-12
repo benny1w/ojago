@@ -100,7 +100,7 @@ function draw() {
   if (!rider) return;
   if (rider.suspended) { app.innerHTML = '<div class="empty">Your rider account is suspended. Contact us.</div>'; return; }
   if (rider.approved === false) { app.innerHTML = `<div class="box"><h3 style="margin-top:0">Hi ${esc(rider.name)}</h3><p>Your account is waiting for approval. Come back soon. This page checks automatically.</p></div>`; return; }
-  $('#who').textContent = rider.name;
+  $('#who').textContent = rider.name + (rider.rating ? ` ★ ${rider.rating.avg} (${rider.rating.count})` : '');
   const active = mine.filter(o => !['delivered', 'cancelled'].includes(o.status)), done = mine.filter(o => ['delivered', 'cancelled'].includes(o.status));
   syncSharing(active.some(o => ['accepted', 'ready', 'picked_up'].includes(o.status)));
   app.innerHTML = `<div class="tabs"><button data-t="available" class="${tab === 'available' ? 'on' : ''}">Available${av.length ? ' • ' + av.length : ''}</button><button data-t="mine" class="${tab === 'mine' ? 'on' : ''}">My deliveries${active.length ? ' • ' + active.length : ''}</button><button data-t="earnings" class="${tab === 'earnings' ? 'on' : ''}">Earnings</button></div>

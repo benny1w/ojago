@@ -44,3 +44,5 @@ table{width:100%;border-collapse:collapse;font-size:14px}th,td{text-align:left;p
 .seg button{flex:1;padding:11px;border:0;background:#fff;font:inherit;font-weight:700;cursor:pointer;color:inherit}
 .seg button.on{background:var(--tx);color:#fff}
 .tabs{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0}
+
+.stars{display:flex;gap:2px;margin:4px 0 2px}.stars button{font-size:2.2rem;line-height:1;background:none;border:0;color:#c9c9c9;cursor:pointer;padding:2px 4px}.stars button.on{color:#f5a623}

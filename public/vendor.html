@@ -164,6 +164,11 @@ async function drawProfile() {
     <label>Shop address</label><input id="ad" value="${esc(vendor.address)}">
     <label>Bank name</label><input id="bn" value="${esc(vendor.bank.bankName)}"><div class="two"><div><label>Account number</label><input id="an" value="${esc(vendor.bank.accountNumber)}"></div><div><label>Account name</label><input id="ac" value="${esc(vendor.bank.accountName)}"></div></div>
     <button class="btn" id="sv" style="margin-top:12px">Save</button></div>`;
+  try {
+    const rv = await api('/api/vendor/reviews', { token });
+    $('#body').insertAdjacentHTML('beforeend', `<div class="box"><h3 style="margin-top:0">Customer ratings</h3>${rv.rating ? `<div class="row"><span>Average</span><b>★ ${rv.rating.avg} (${rv.rating.count})</b></div>` : '<div class="mut">No ratings yet. Buyers can rate you after an order is finished.</div>'}
+      ${rv.reviews.map(r => `<div style="border-top:1px solid var(--bd);margin-top:8px;padding-top:8px"><b style="color:#f5a623">${'★'.repeat(r.stars)}</b><span class="mut">${'★'.repeat(5 - r.stars)}</span> <span class="mut">${esc(r.by || '')}</span>${r.comment ? `<div>${esc(r.comment)}</div>` : ''}</div>`).join('')}</div>`);
+  } catch {}
   const patch = async (b, msg) => { try { vendor = (await api('/api/vendor/profile', { method: 'POST', token, body: b })).vendor; toast(msg); drawProfile(); } catch (e) { toast(e.message, true); } };
   $('#tg').onclick = () => patch({ open: vendor.open === false }, vendor.open === false ? 'Shop is open' : 'Shop is closed');
   $('#hs').onclick = () => $('#hf').value && $('#ht').value ? patch({ hours: { from: $('#hf').value, to: $('#ht').value } }, 'Hours saved') : toast('Pick both times', true);

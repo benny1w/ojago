@@ -30,7 +30,8 @@
 <div id="modal" class="modal hidden"><div class="sheet" id="sheet"></div></div>
 <script src="/app.js"></script>
 <script>
-let CONFIG = { siteName: 'OjaGo', deliveryFee: 1500, serviceFeePercent: 15, ordersOpen: true, googleKey: '', geoapifyKey: '' }, PRODUCTS = [], cat = '', query = '', SHOPS = [], shopSlug = '', shopName = '';
+let CONFIG = { siteName: 'OjaGo', deliveryFee: 1500, serviceFeePercent: 15, ordersOpen: true, googleKey: '', geoapifyKey: '' }, PRODUCTS = [], cat = '', query = '', SHOPS = [], shopSlug = '', shopName = '', USE_STARS = false;
+const stars = r => r ? `<span style="color:#f5a623">★</span> ${r.avg} <span class="mut">(${r.count})</span>` : '';
 let cart = {};
 try { cart = JSON.parse(localStorage.getItem('cart') || '{}'); } catch {}
 const sp = new URLSearchParams(location.search);
@@ -59,7 +60,7 @@ function loadCats() { $$('.chip').forEach(b => b.classList.toggle('on', b.datase
 function renderShops() {
   const el = $('#shops');
   if (shopSlug) { el.innerHTML = `<div class="box" style="margin:0 0 10px"><div class="row"><span>Showing everything from <b>${esc(shopName)}</b></span><button class="btn ghost sm" id="shopx">Show all shops ✕</button></div></div>`; $('#shopx').onclick = () => { shopSlug = ''; shopName = ''; loadProducts(); }; return; }
-  el.innerHTML = SHOPS.length ? `<h3 style="margin:4px 0 8px">Shops</h3><div style="display:flex;gap:10px;overflow-x:auto;padding-bottom:6px">${SHOPS.map(s => `<div class="box" data-shop="${esc(s.slug)}" data-name="${esc(s.name)}" style="min-width:150px;margin:0;cursor:pointer"><b>🏪 ${esc(s.name)}</b><div class="mut">${s.count} item${s.count === 1 ? '' : 's'} · ${s.open ? 'Open' : '<b>Closed</b>'}</div><div style="color:var(--a);font-weight:600;margin-top:4px">View shop ›</div></div>`).join('')}</div>` : '';
+  el.innerHTML = SHOPS.length ? `<h3 style="margin:4px 0 8px">Shops</h3><div style="display:flex;gap:10px;overflow-x:auto;padding-bottom:6px">${SHOPS.map(s => `<div class="box" data-shop="${esc(s.slug)}" data-name="${esc(s.name)}" style="min-width:150px;margin:0;cursor:pointer"><b>🏪 ${esc(s.name)}</b><div class="mut">${s.count} item${s.count === 1 ? '' : 's'} · ${s.open ? 'Open' : '<b>Closed</b>'}${s.rating ? ' · ' + stars(s.rating) : ''}</div><div style="color:var(--a);font-weight:600;margin-top:4px">View shop ›</div></div>`).join('')}</div>` : '';
   $$('[data-shop]').forEach(b => b.onclick = () => { shopSlug = b.dataset.shop; shopName = b.dataset.name; cat = ''; loadProducts(); window.scrollTo({ top: 0, behavior: 'smooth' }); });
 }
 function render() {
@@ -68,7 +69,7 @@ function render() {
   $('#grid').innerHTML = list.length ? list.map(p => `
     <div class="card pcard" data-id="${esc(p.id)}">
       <div class="pimg" style="${p.images[0] ? `background-image:url('${esc(p.images[0])}')` : ''}">${p.images[0] ? '' : '🛍️'}${p.featured ? '<span class="tag">Featured</span>' : ''}</div>
-      <div class="pbody"><div class="pname">${esc(p.name)}</div><div class="pprice">${naira(p.price)}</div><div class="pven">${esc(p.vendorName)}${p.open === false ? ' · <b>Closed</b>' : ''}</div></div>
+      <div class="pbody"><div class="pname">${esc(p.name)}</div><div class="pprice">${naira(p.price)}</div><div class="pven">${esc(p.vendorName)}${p.rating ? ' · ' + stars(p.rating) : ''}${p.open === false ? ' · <b>Closed</b>' : ''}</div></div>
     </div>`).join('') : '<div class="empty" style="grid-column:1/-1">No products yet. Check back soon!</div>';
   $$('.pcard').forEach(c => c.onclick = () => openProduct(c.dataset.id, true));
 }
@@ -80,7 +81,7 @@ async function openProduct(id, push) {
   openModal(`
     ${p.images.length ? `<div class="gal">${p.images.map(u => `<img src="${esc(u)}" alt="">`).join('')}</div>` : ''}
     <h2>${esc(p.name)}</h2>
-    <div class="row"><span class="price">${naira(p.price)}</span><span class="mut">by ${esc(p.vendorName)}</span></div>
+    <div class="row"><span class="price">${naira(p.price)}</span><span class="mut">by ${esc(p.vendorName)} ${stars(p.rating)}</span></div>
     <p>${esc(p.description || 'No description.').replace(/\n/g, '<br>')}</p>
     ${p.stock != null ? `<div class="mut">${p.stock} in stock</div>` : ''}
     <button class="btn block" id="add" style="margin-top:12px" ${p.open === false ? 'disabled' : ''}>${p.open === false ? 'Shop is closed right now' : 'Add to cart'}</button>`);
@@ -268,10 +269,10 @@ async function openAddressSheet() {
   };
   home();
 }
-function feesFor(sub, deliveryFee) {
+function feesFor(sub, deliveryFee, discount) {
   const service = Math.round(sub * (CONFIG.serviceFeePercent || 0) / 100);
   const delivery = METHOD === 'delivery' ? deliveryFee : 0;
-  return { service, delivery, total: sub + service + delivery };
+  return { service, delivery, discount: discount || 0, total: sub + service + delivery - (discount || 0) };
 }
 async function openCart() {
   const items = Object.values(cart);
@@ -282,7 +283,10 @@ async function openCart() {
   let Q = { deliveryFee: CONFIG.deliveryFee, km: null, needLocation: false };
   try { Q = await api(`/api/quote?vendorId=${encodeURIComponent(items[0].vendorId)}${COORDS && METHOD === 'delivery' ? `&lat=${COORDS.lat}&lng=${COORDS.lng}` : ''}`); } catch {}
   if (METHOD !== 'delivery') Q.needLocation = false;
-  const f = feesFor(sub, Q.deliveryFee);
+  if (getToken()) { try { setMe((await api('/api/user/me', { token: getToken() })).user); } catch {} }
+  const ST = CONFIG.stars || { on: false }, myStars = (ME && ME.stars) || 0, canUse = ST.on && myStars >= ST.redeemAt;
+  if (!canUse) USE_STARS = false;
+  const f = feesFor(sub, Q.deliveryFee, USE_STARS ? Math.min(ST.value, sub) : 0);
   const b = { name: ME ? ME.name : '', phone: ME ? ME.phone : '', address: ME ? ME.address : '', ...JSON.parse(localStorage.getItem('buyer') || '{}') };
   if (LAST && LAST.text && COORDS) b.address = LAST.text;
   if (ME) { b.name = ME.name; b.phone = ME.phone; }
@@ -300,9 +304,13 @@ async function openCart() {
     ${Q.needLocation ? '<div class="note">Choose your delivery address (search, saved, or current location) so we can work out your delivery fee.</div>' : ''}
     <label>Instructions for the rider (optional)</label><input id="rn" maxlength="200" placeholder="e.g. Call me at the gate" value="${esc(keep.rn ?? '')}">` : `<div class="note"><b>Pick up from ${esc((Q.shop && Q.shop.name) || items[0].vendorName)}</b>${Q.shop && Q.shop.address ? `<br>${esc(Q.shop.address)}` : ''}${Q.shop ? `<br><a target="_blank" rel="noopener" href="${Q.shop.lat != null ? `https://www.google.com/maps/dir/?api=1&destination=${Q.shop.lat},${Q.shop.lng}` : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent((Q.shop.name || '') + ' ' + (Q.shop.address || ''))}`}">🧭 Open shop location in Maps</a>` : ''}<br><span class="mut">Collect it from the shop once it is ready. You will get the shop phone number after you order.</span></div>`}
     <label>Note to the shop (optional)</label><input id="nt" maxlength="200" placeholder="e.g. No pepper" value="${esc(keep.nt ?? '')}">
+    ${ST.on && ME ? `<div class="box" style="margin-top:12px"><div>⭐ You have <b>${myStars}</b> star${myStars === 1 ? '' : 's'}</div>
+      ${canUse ? `<label style="display:flex;gap:8px;align-items:center;margin:8px 0 0;font-weight:600"><input type="checkbox" id="ustars" style="width:auto" ${USE_STARS ? 'checked' : ''}> Use ${ST.redeemAt} star${ST.redeemAt === 1 ? '' : 's'} for ${naira(Math.min(ST.value, sub))} off</label>` : `<div class="mut" style="margin-top:4px">${ST.redeemAt - myStars} more star${ST.redeemAt - myStars === 1 ? '' : 's'} for ${naira(ST.value)} off</div>`}
+      <div class="mut" style="margin-top:6px">Earn ${ST.perOrder} star${ST.perOrder > 1 ? 's' : ''} on every finished order of ${naira(ST.minOrder)} or more.</div></div>` : ''}
     <div class="box" style="margin-top:12px">
       <div class="row"><span>Subtotal</span><b>${naira(sub)}</b></div>
       <div class="row"><span>Service fee (${CONFIG.serviceFeePercent}%)</span><b>${naira(f.service)}</b></div>
+      ${f.discount ? `<div class="row" style="color:var(--ok,#0a8f3c)"><span>Stars discount (${ST.redeemAt} ⭐)</span><b>−${naira(f.discount)}</b></div>` : ''}
       ${METHOD === 'delivery' ? `<div class="row"><span>Delivery fee</span><b>${Q.needLocation || Q.tooFar ? '—' : naira(f.delivery)}</b></div>` : ''}
       <div class="row" style="border-top:1px solid var(--bd);margin-top:6px;padding-top:6px"><b>Total</b><b>${Q.needLocation || Q.tooFar ? '—' : naira(f.total)}</b></div>
     </div>
@@ -313,20 +321,22 @@ async function openCart() {
     if (c.qty < 1) delete cart[btn.dataset.id]; saveCart(); openCart();
   });
   if ($('#loc')) $('#loc').onclick = openAddressSheet;
+  if ($('#ustars')) $('#ustars').onchange = e => { USE_STARS = e.target.checked; openCart(); };
   $('#place').onclick = async () => {
     if (!getToken()) { return openAuth('Create an account or log in to place your order.', openCart); }
     const buyer = { name: $('#bn').value, phone: $('#bp').value, address: METHOD === 'delivery' ? $('#ba').value : '' };
     $('#place').disabled = true;
     try {
-      const d = await api('/api/orders', { method: 'POST', token: getToken(), body: { buyer, method: METHOD, coords: METHOD === 'delivery' ? COORDS : null, note: $('#nt').value, riderNote: $('#rn') ? $('#rn').value : '', items: items.map(i => ({ productId: i.id, qty: i.qty })), src: SRC() } });
+      const d = await api('/api/orders', { method: 'POST', token: getToken(), body: { useStars: USE_STARS, buyer, method: METHOD, coords: METHOD === 'delivery' ? COORDS : null, note: $('#nt').value, riderNote: $('#rn') ? $('#rn').value : '', items: items.map(i => ({ productId: i.id, qty: i.qty })), src: SRC() } });
       localStorage.setItem('buyer', JSON.stringify({ ...buyer, address: buyer.address || b.address || '' }));
-      cart = {}; saveCart(); showPay(d.order);
+      cart = {}; USE_STARS = false; saveCart(); showPay(d.order);
     } catch (e) { toast(e.message, true); $('#place').disabled = false; }
   };
 }
 function summaryBox(o) {
   return `<div class="box"><div class="row"><span>Subtotal</span><b>${naira(o.subtotal)}</b></div>
     <div class="row"><span>Service fee</span><b>${naira(o.serviceFee)}</b></div>
+    ${o.discount ? `<div class="row"><span>Stars discount</span><b>−${naira(o.discount)}</b></div>` : ''}
     ${o.method === 'delivery' ? `<div class="row"><span>Delivery fee</span><b>${naira(o.deliveryFee)}</b></div>` : ''}
     <div class="row" style="border-top:1px solid var(--bd);margin-top:6px;padding-top:6px"><b>Total</b><b>${naira(o.total)}</b></div></div>`;
 }
@@ -375,11 +385,13 @@ const ACTIVE = o => !['delivered', 'completed', 'cancelled'].includes(o.status);
 const orderCard = o => `<div class="box"><div class="row"><b>${esc(o.vendorName)}</b>${badge(o.status)}</div>
   <div class="mut">#${esc(o.code)} · ${o.method === 'pickup' ? 'Pickup' : 'Delivery'} · ${new Date(o.createdAt).toLocaleDateString()} · ${o.items.map(i => `${i.qty}× ${esc(i.name)}`).join(', ')}</div>
   <div class="row"><span class="mut">Total</span><b>${naira(o.total)}</b></div>
+  ${o.starsEarned ? `<div class="mut">⭐ You earned ${o.starsEarned} star${o.starsEarned > 1 ? 's' : ''} from this order</div>` : ''}
   ${o.status === 'awaiting_payment' ? (o.buyerPaid ? '<div class="note">We are checking your payment.</div>' : `<button class="btn green block" data-pay="${esc(o.code)}">Pay ${naira(o.total)}</button>`) : ''}
   ${o.pickupAddress && !['cancelled', 'completed'].includes(o.status) ? `<div class="mut">Collect from: <b>${esc(o.pickupAddress)}</b></div>` : ''}
   ${o.rider ? `<div class="mut">Rider: <b>${esc(o.rider.name)}</b>${o.rider.vehicle ? ' · ' + esc(o.rider.vehicle) : ''} · <a href="tel:${esc(o.rider.phone)}">${esc(o.rider.phone)}</a></div>` : ''}
   <div class="row" style="justify-content:flex-start;flex-wrap:wrap;margin-top:8px">
     ${o.method === 'delivery' && ['accepted', 'ready', 'picked_up'].includes(o.status) && o.rider ? `<button class="btn sm" data-map="${esc(o.code)}">📍 Track rider</button>` : ''}
+    ${['delivered', 'completed'].includes(o.status) && !o.rated ? `<button class="btn sm" data-rate="${esc(o.code)}">⭐ Rate this order</button>` : ''}
     ${!ACTIVE(o) ? `<button class="btn ghost sm" data-again="${esc(o.code)}">Order again</button>` : ''}</div>
   <details style="margin-top:6px"><summary class="mut" style="cursor:pointer">Details</summary><div class="mut">${o.history.map(h => `${esc(STATUS[h.status] || h.status)} — ${new Date(h.at).toLocaleString()}`).join('<br>')}</div></details></div>`;
 async function openAccount() {
@@ -391,6 +403,7 @@ async function openAccount() {
   const vs = me.vendor ? (me.vendor.suspended ? 'Suspended' : me.vendor.approved ? 'Approved' : 'Waiting for approval') : '';
   const act = orders.orders.filter(ACTIVE), past = orders.orders.filter(o => !ACTIVE(o));
   openModal(`<h2>Hi ${esc(me.user.name)}</h2><div class="mut">${esc(me.user.email || '')} · ${esc(me.user.phone)}</div>
+    ${(CONFIG.stars || {}).on ? `<div class="note" style="margin:10px 0">⭐ <b>${me.user.stars || 0} star${(me.user.stars || 0) === 1 ? '' : 's'}</b><br><span class="mut">Earn ${CONFIG.stars.perOrder} star on every finished order of ${naira(CONFIG.stars.minOrder)} or more. Use ${CONFIG.stars.redeemAt} stars to get ${naira(CONFIG.stars.value)} off an order.</span></div>` : ''}
     <div class="row" style="justify-content:flex-start;flex-wrap:wrap;margin:10px 0">
       <a class="btn ghost sm" href="/vendor">${me.vendor ? 'My shop' + (vs !== 'Approved' ? ' (' + vs + ')' : '') : 'Become a vendor'}</a>
       <a class="btn ghost sm" href="/rider">${me.rider ? 'Rider page' : 'Become a rider'}</a>
@@ -402,7 +415,23 @@ async function openAccount() {
   if ($('#inst')) $('#inst').onclick = installApp;
   $$('[data-pay]').forEach(b => b.onclick = () => showPay(orders.orders.find(o => o.code === b.dataset.pay)));
   $$('[data-map]').forEach(b => b.onclick = () => openTrackMap(b.dataset.map));
+  $$('[data-rate]').forEach(b => b.onclick = () => openRate(orders.orders.find(o => o.code === b.dataset.rate)));
   $$('[data-again]').forEach(b => b.onclick = () => reorder(orders.orders.find(o => o.code === b.dataset.again)));
+}
+const starPick = (id, label) => `<div class="mut" style="margin-top:12px"><b>${label}</b></div><div class="stars" id="${id}" data-v="0">${[1, 2, 3, 4, 5].map(n => `<button type="button" data-n="${n}" aria-label="${n} star${n > 1 ? 's' : ''}">★</button>`).join('')}</div>`;
+function openRate(o) {
+  const rider = o.method === 'delivery' && o.rider;
+  openModal(`<h2>Rate your order</h2><div class="mut">#${esc(o.code)} from ${esc(o.vendorName)}</div>
+    ${starPick('rs', 'How was ' + esc(o.vendorName) + '?')}${rider ? starPick('rr', 'How was your rider, ' + esc(o.rider.name) + '?') : ''}
+    <label>Comment (optional)</label><textarea id="rc" maxlength="300" placeholder="Tell others what it was like"></textarea>
+    <button class="btn block" id="rsend" style="margin-top:12px">Send rating</button>`);
+  $$('.stars').forEach(g => $$('button', g).forEach(b => b.onclick = () => { g.dataset.v = b.dataset.n; $$('button', g).forEach(x => x.classList.toggle('on', Number(x.dataset.n) <= Number(b.dataset.n))); }));
+  $('#rsend').onclick = async () => {
+    const shop = Number($('#rs').dataset.v); if (!shop) return toast('Pick the stars for the shop', true);
+    $('#rsend').disabled = true;
+    try { await api(`/api/user/orders/${o.code}/rate`, { method: 'POST', token: getToken(), body: { shop, rider: rider ? Number($('#rr').dataset.v) || 0 : 0, comment: $('#rc').value } }); toast('Thank you for rating!'); openAccount(); }
+    catch (e) { toast(e.message, true); $('#rsend').disabled = false; }
+  };
 }
 async function reorder(o) {
   let list = [];
