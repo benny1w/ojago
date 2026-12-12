@@ -208,6 +208,7 @@ function quoteFor(v, coords) {
   if (!(v && validCoord(v.lat, v.lng))) return { fee: base, km: null };
   if (!coords) return { needLocation: true, fee: base, km: null };
   const km = Math.round(haversine({ lat: v.lat, lng: v.lng }, coords) * 1.3 * 10) / 10;
+  if (km > 150) return { tooFar: true, fee: getFee(), km };
   return { fee: Math.min(100000, Math.ceil((base + getPerKm() * km) / 50) * 50), km };
 }
 // Open/closed: a manual switch plus optional daily hours, in Nigerian time (UTC+1).
@@ -323,6 +324,7 @@ route('POST', '/api/orders', ({ auth, body, ip }) => {
   if (method === 'delivery') {
     const q = quoteFor(shop, coords);
     if (q.needLocation) fail(400, 'Tap "Use my location" so we can work out the delivery fee.');
+    if (q.tooFar) fail(400, `That address is ${q.km} km from the shop, which is too far. Check your delivery address and pin.`);
     deliveryFee = q.fee; distanceKm = q.km;
   }
   const subtotal = lines.reduce((a, l) => a + l.p.price * l.qty, 0);
@@ -783,7 +785,7 @@ route('GET', '/api/quote', ({ query }) => {
   const v = db.vendors.find(v => v.id === query.vendorId);
   if (!v) fail(404, 'Shop not found');
   const q = quoteFor(v, readCoords({ lat: query.lat, lng: query.lng }));
-  return { deliveryFee: q.fee, km: q.km, needLocation: !!q.needLocation };
+  return { deliveryFee: q.fee, km: q.km, needLocation: !!q.needLocation, tooFar: !!q.tooFar, shop: { name: v.name, address: v.address, lat: validCoord(v.lat, v.lng) ? v.lat : null, lng: validCoord(v.lat, v.lng) ? v.lng : null } };
 });
 route('POST', '/api/rider/location', ({ auth, body }) => {
   const r = db.riders.find(r => r.id === auth.id);

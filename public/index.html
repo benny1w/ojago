@@ -87,7 +87,13 @@ function addToCart(p) {
 }
 
 let METHOD = localStorage.getItem('method') === 'pickup' ? 'pickup' : 'delivery';
+// Only positions inside Nigeria are trusted (stops stale or wrong positions from giving nonsense fees).
+const inNG = c => !!c && Number(c.lat) >= 4.2 && Number(c.lat) <= 13.9 && Number(c.lng) >= 2.6 && Number(c.lng) <= 14.7;
+let LAST = null; try { LAST = JSON.parse(localStorage.getItem('lastAddr') || 'null'); } catch {}
 let COORDS = null; try { COORDS = JSON.parse(sessionStorage.getItem('coords') || 'null'); } catch {}
+if (!inNG(COORDS)) COORDS = null;
+if (LAST && !inNG(LAST)) LAST = LAST.text ? { text: LAST.text } : null;
+if (!COORDS && LAST && inNG(LAST)) COORDS = { lat: LAST.lat, lng: LAST.lng };
 let FORCE_ADDR = null;
 // Address search and "where am I" use free OpenStreetMap data (Photon and Nominatim). Street detail in Nigeria depends on OSM coverage.
 const uniq = a => a.filter((x, i) => x && a.findIndex(y => y && y.toLowerCase() === x.toLowerCase()) === i);
@@ -187,8 +193,9 @@ async function addressFor(c) {
 }
 const ICON = { Home: '🏠', Work: '💼', School: '🎓', Other: '📍' };
 function setAddress(a) {
-  COORDS = a.lat != null ? { lat: a.lat, lng: a.lng } : COORDS;
-  try { sessionStorage.setItem('coords', JSON.stringify(COORDS)); } catch {}
+  COORDS = inNG(a) ? { lat: Number(a.lat), lng: Number(a.lng) } : null;
+  try { sessionStorage.setItem('coords', JSON.stringify(COORDS)); localStorage.setItem('lastAddr', JSON.stringify({ text: a.text, ...(COORDS || {}) })); } catch {}
+  LAST = { text: a.text, ...(COORDS || {}) };
   FORCE_ADDR = a.text;
 }
 // Like HeyFood: search, use current location, or pick a saved address. Then confirm, label it and select.
@@ -210,7 +217,7 @@ async function openAddressSheet() {
         try {
           const res = await searchAddress(q, COORDS);
           $('#adr').innerHTML = (res.length ? (res[0].near ? '<div class="mut" style="padding:6px 2px">Closest match to your street or area. You can add your house number on the next screen.</div>' : '') + res.map((r, i) => `<div class="box" style="margin:6px 0;cursor:pointer" data-r="${i}"><b>${esc(r.title)}</b><div class="mut">${esc(r.near ? r.typed : r.text)}</div></div>`).join('') : '<div class="mut" style="padding:8px">No match for that exact address.</div>') + `<div class="box" style="margin:6px 0;cursor:pointer" data-typed="1"><b>Use this address as I typed it</b><div class="mut">${esc(q)}</div></div>`;
-          $$('[data-typed]').forEach(b => b.onclick = () => confirm_({ title: q.split(',')[0].trim() || 'My address', text: q, lat: COORDS ? COORDS.lat : null, lng: COORDS ? COORDS.lng : null, unknown: !COORDS, typed: true }, 'YOUR ADDRESS'));
+          $$('[data-typed]').forEach(b => b.onclick = () => confirm_({ title: q.split(',')[0].trim() || 'My address', text: q, lat: null, lng: null, unknown: true, typed: true }, 'YOUR ADDRESS'));
           $$('[data-r]').forEach(b => b.onclick = async () => { let r = res[b.dataset.r]; try { if (r.placeId) r = await googleResolve(r); } catch (e) { return toast(e.message, true); } confirm_(r.near ? { ...r, text: r.typed } : r, 'SELECTED ADDRESS'); });
         } catch { $('#adr').innerHTML = '<div class="mut" style="padding:8px">Search is not available right now. Use your current location or type your address in the cart.</div>'; }
       }, 400);
@@ -233,14 +240,20 @@ async function openAddressSheet() {
       <div class="mut" style="margin:14px 0 4px;color:var(--ok,#0a8f3c);font-weight:700">${head}</div>
       <div style="font-size:1.25rem;font-weight:800">${esc(a.title)}</div>
       ${a.unknown ? `<div class="note">${a.typed ? 'We could not place this address on the map. Tap Back and use your current location while you are at the delivery spot, so we can work out the delivery fee.' : 'We could not find the street name for this spot. Type your address below. Your map position is saved, so the delivery fee is still worked out.'}</div>` : ''}
+      ${a.unknown ? '<button class="btn ghost block" id="adpin" type="button" style="margin-top:8px">📍 Pin my current location here</button>' : ''}
       <label>Address (edit it, add your house number or a landmark)</label><textarea id="adt">${esc(a.text)}</textarea>
       <label>Address label</label><div class="seg" id="adl">${['Home', 'Work', 'School', 'Other'].map(l => `<button type="button" data-l="${l}" class="${l === label ? 'on' : ''}">${ICON[l]} ${l}</button>`).join('')}</div>
       <button class="btn green block" id="adok" style="margin-top:14px">Select this address</button>`);
     $('#adx').onclick = home;
+    if ($('#adpin')) $('#adpin').onclick = () => {
+      if (!navigator.geolocation) return toast('Your browser cannot share location', true);
+      $('#adpin').disabled = true; $('#adpin').textContent = 'Finding you…';
+      navigator.geolocation.getCurrentPosition(p => { a.lat = p.coords.latitude; a.lng = p.coords.longitude; $('#adpin').textContent = `✓ Pinned (accurate to about ${Math.round(p.coords.accuracy)} m)`; }, () => { $('#adpin').disabled = false; $('#adpin').textContent = '📍 Pin my current location here'; toast('Could not get your location. Allow location access in your browser.', true); }, { enableHighAccuracy: true, timeout: 15000 });
+    };
     $$('#adl button').forEach(b => b.onclick = () => { label = b.dataset.l; $$('#adl button').forEach(x => x.classList.toggle('on', x === b)); });
     $('#adok').onclick = async () => {
       const text = $('#adt').value.trim(); if (text.length < 4) return toast('Enter your address', true);
-      const addr = { label, text, lat: a.lat, lng: a.lng };
+      const addr = { label, text, lat: inNG(a) ? a.lat : null, lng: inNG(a) ? a.lng : null };
       try { if (ME) { const d = await api('/api/user/addresses', { method: 'POST', token: getToken(), body: addr }); ME.addresses = d.addresses; } } catch {}
       setAddress(addr); openCart();
     };
@@ -259,9 +272,11 @@ async function openCart() {
   const keep = ['bn', 'bp', 'ba', 'nt', 'rn'].reduce((o, id) => { const el = $('#' + id); if (el) o[id] = el.value; return o; }, {});
   if (FORCE_ADDR) { keep.ba = FORCE_ADDR; FORCE_ADDR = null; }
   let Q = { deliveryFee: CONFIG.deliveryFee, km: null, needLocation: false };
-  if (METHOD === 'delivery') { try { Q = await api(`/api/quote?vendorId=${encodeURIComponent(items[0].vendorId)}${COORDS ? `&lat=${COORDS.lat}&lng=${COORDS.lng}` : ''}`); } catch {} }
+  try { Q = await api(`/api/quote?vendorId=${encodeURIComponent(items[0].vendorId)}${COORDS && METHOD === 'delivery' ? `&lat=${COORDS.lat}&lng=${COORDS.lng}` : ''}`); } catch {}
+  if (METHOD !== 'delivery') Q.needLocation = false;
   const f = feesFor(sub, Q.deliveryFee);
   const b = { name: ME ? ME.name : '', phone: ME ? ME.phone : '', address: ME ? ME.address : '', ...JSON.parse(localStorage.getItem('buyer') || '{}') };
+  if (LAST && LAST.text && COORDS) b.address = LAST.text;
   if (ME) { b.name = ME.name; b.phone = ME.phone; }
   openModal(`<h2>Your cart</h2>
     <div class="mut" style="margin-bottom:6px">From <b>${esc(items[0].vendorName)}</b></div>
@@ -272,17 +287,18 @@ async function openCart() {
     <label>Phone (WhatsApp)</label><input id="bp" type="tel" value="${esc(keep.bp ?? b.phone ?? '')}">
     ${METHOD === 'delivery' ? `<label>Delivery address</label><textarea id="ba">${esc(keep.ba ?? b.address ?? '')}</textarea>
     <div class="row" style="justify-content:flex-start;gap:10px;margin:8px 0"><button class="btn ghost sm" id="loc" type="button">📍 ${COORDS ? 'Change address' : 'Choose address on map'}</button></div>
-    ${Q.km != null ? `<div class="note" style="margin:0 0 8px"><b>${Q.km} km</b> from the shop · delivery ${naira(Q.deliveryFee)}</div>` : COORDS ? '<div class="mut" style="margin-bottom:8px">This shop has not set its location yet, so only the base delivery fee applies.</div>' : ''}
+    ${Q.km != null && !Q.tooFar ? `<div class="note" style="margin:0 0 8px"><b>${Q.km} km</b> from the shop · delivery ${naira(Q.deliveryFee)}</div>` : COORDS ? '<div class="mut" style="margin-bottom:8px">This shop has not set its location yet, so only the base delivery fee applies.</div>' : ''}
+    ${Q.tooFar ? `<div class="note" style="border-color:var(--bad)">This address is ${Q.km} km from the shop, which is too far. Tap Change address and pick the right one.</div>` : ''}
     ${Q.needLocation ? '<div class="note">Choose your delivery address (search, saved, or current location) so we can work out your delivery fee.</div>' : ''}
-    <label>Instructions for the rider (optional)</label><input id="rn" maxlength="200" placeholder="e.g. Call me at the gate" value="${esc(keep.rn ?? '')}">` : `<div class="note">You will collect this order from the shop. The address is shown after you place the order.</div>`}
+    <label>Instructions for the rider (optional)</label><input id="rn" maxlength="200" placeholder="e.g. Call me at the gate" value="${esc(keep.rn ?? '')}">` : `<div class="note"><b>Pick up from ${esc((Q.shop && Q.shop.name) || items[0].vendorName)}</b>${Q.shop && Q.shop.address ? `<br>${esc(Q.shop.address)}` : ''}${Q.shop ? `<br><a target="_blank" rel="noopener" href="${Q.shop.lat != null ? `https://www.google.com/maps/dir/?api=1&destination=${Q.shop.lat},${Q.shop.lng}` : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent((Q.shop.name || '') + ' ' + (Q.shop.address || ''))}`}">🧭 Open shop location in Maps</a>` : ''}<br><span class="mut">Collect it from the shop once it is ready. You will get the shop phone number after you order.</span></div>`}
     <label>Note to the shop (optional)</label><input id="nt" maxlength="200" placeholder="e.g. No pepper" value="${esc(keep.nt ?? '')}">
     <div class="box" style="margin-top:12px">
       <div class="row"><span>Subtotal</span><b>${naira(sub)}</b></div>
       <div class="row"><span>Service fee (${CONFIG.serviceFeePercent}%)</span><b>${naira(f.service)}</b></div>
-      ${METHOD === 'delivery' ? `<div class="row"><span>Delivery fee</span><b>${Q.needLocation ? '—' : naira(f.delivery)}</b></div>` : ''}
-      <div class="row" style="border-top:1px solid var(--bd);margin-top:6px;padding-top:6px"><b>Total</b><b>${Q.needLocation ? '—' : naira(f.total)}</b></div>
+      ${METHOD === 'delivery' ? `<div class="row"><span>Delivery fee</span><b>${Q.needLocation || Q.tooFar ? '—' : naira(f.delivery)}</b></div>` : ''}
+      <div class="row" style="border-top:1px solid var(--bd);margin-top:6px;padding-top:6px"><b>Total</b><b>${Q.needLocation || Q.tooFar ? '—' : naira(f.total)}</b></div>
     </div>
-    <button class="btn block" id="place" style="margin-top:12px" ${Q.needLocation ? 'disabled' : ''}>Place order${Q.needLocation ? '' : ' · ' + naira(f.total)}</button>`);
+    <button class="btn block" id="place" style="margin-top:12px" ${Q.needLocation || Q.tooFar ? 'disabled' : ''}>Place order${Q.needLocation || Q.tooFar ? '' : ' · ' + naira(f.total)}</button>`);
   $$('.seg button').forEach(btn => btn.onclick = () => { METHOD = btn.dataset.m; localStorage.setItem('method', METHOD); openCart(); });
   $$('.qty button').forEach(btn => btn.onclick = () => {
     const c = cart[btn.dataset.id]; c.qty += Number(btn.dataset.d);
