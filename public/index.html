@@ -95,7 +95,7 @@ function fmtPhoton(f) {
   const p = f.properties || {}, street = [p.housenumber, p.street].filter(Boolean).join(' ');
   const title = street || p.name || p.district || p.city || 'Selected place';
   const full = uniq([p.name !== title ? p.name : '', street, p.district || p.locality, p.city, p.state]).join(', ');
-  return { title, text: full || title, lat: f.geometry.coordinates[1], lng: f.geometry.coordinates[0] };
+  return { title, text: full || title, lat: f.geometry.coordinates[1], lng: f.geometry.coordinates[0], coarse: ['city', 'state', 'county', 'country'].includes(p.type) };
 }
 // Google (when a key is set in Admin > Settings): Places Autocomplete (New) + Place Details + Geocoding. Falls back to the free OSM services if Google fails.
 const GK = () => CONFIG.googleKey;
@@ -127,7 +127,7 @@ const YK = () => CONFIG.geoapifyKey;
 function fmtGeo(p, c) {
   const title = p.address_line1 || p.name || p.street || p.suburb || p.city || 'Selected place';
   const text = p.formatted || uniq([title, p.address_line2]).join(', ');
-  return { title, text, lat: p.lat != null ? p.lat : c.lat, lng: p.lon != null ? p.lon : c.lng };
+  return { title, text, lat: p.lat != null ? p.lat : c.lat, lng: p.lon != null ? p.lon : c.lng, coarse: ['city', 'state', 'county', 'country', 'postcode'].includes(p.result_type) };
 }
 async function geoapifySearch(q, bias) {
   const u = `https://api.geoapify.com/v1/geocode/autocomplete?text=${encodeURIComponent(q)}&filter=countrycode:ng&limit=6&lang=en${bias ? `&bias=proximity:${bias.lng},${bias.lat}` : ''}&apiKey=${encodeURIComponent(YK())}`;
@@ -158,6 +158,8 @@ async function searchAddress(q, bias) {
   for (let i = 0; i < tries.length; i++) {
     const t = tries[i]; if (seen.has(t) || t.length < 3) continue; seen.add(t);
     let res = []; try { res = await searchOnce(t, bias); } catch (e) { if (i === 0) throw e; }
+    // A whole city or state is no use as a delivery point (the fee would be wrong), so skip those for street addresses.
+    if (i > 0 || parts.length >= 3) res = res.filter(r => !r.coarse);
     if (res.length) return i === 0 ? res : res.map(r => ({ ...r, near: true, typed: q }));
   }
   return [];
