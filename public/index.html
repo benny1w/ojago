@@ -126,12 +126,11 @@ function setAddress(a) {
 async function openAddressSheet() {
   let saved = (ME && ME.addresses) || [];
   const home = () => {
-    openModal(`<div class="row"><h2 style="margin:0">Select address</h2><button class="btn ghost sm" id="adx">✕</button></div>
+    openModal(`<h2 style="margin:0">Select address</h2>
       <input id="adq" placeholder="📍 Search for your street or area" autocomplete="off" style="margin-top:12px;border-radius:99px">
       <div id="adr"></div>
       <button class="btn ghost block" id="adc" style="margin:10px 0;justify-content:space-between;text-align:left"><span>🧭 <b>Use your current location</b></span><span>›</span></button>
       ${saved.length ? `<h3 style="margin:14px 0 6px;color:var(--mut)">Saved addresses</h3>${saved.map(a => `<div class="box" style="margin:6px 0;cursor:pointer" data-sa="${a.id}"><div class="row"><b>${ICON[a.label] || '📍'} ${esc(a.label)}</b><button class="btn ghost sm" data-del="${a.id}" aria-label="Delete">🗑</button></div><div class="mut">${esc(a.text)}</div></div>`).join('')}` : ''}`);
-    $('#adx').onclick = () => openCart();
     let t = null;
     $('#adq').oninput = () => {
       clearTimeout(t); const q = $('#adq').value.trim();
@@ -159,7 +158,7 @@ async function openAddressSheet() {
   };
   const confirm_ = (a, head) => {
     let label = 'Home';
-    openModal(`<div class="row"><h2 style="margin:0">Select address</h2><button class="btn ghost sm" id="adx">✕</button></div>
+    openModal(`<div class="row" style="justify-content:flex-start;gap:8px"><button class="btn ghost sm" id="adx">‹ Back</button><h2 style="margin:0">Select address</h2></div>
       <div class="mut" style="margin:14px 0 4px;color:var(--ok,#0a8f3c);font-weight:700">${head}</div>
       <div style="font-size:1.25rem;font-weight:800">${esc(a.title)}</div>
       ${a.unknown ? '<div class="note">We could not find the street name for this spot. Type your address below. Your map position is saved, so the delivery fee is still worked out.</div>' : ''}
