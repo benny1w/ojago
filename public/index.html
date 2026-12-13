@@ -292,7 +292,7 @@ async function openCart() {
   if (ME) { b.name = ME.name; b.phone = ME.phone; }
   openModal(`<h2>Your cart</h2>
     <div class="mut" style="margin-bottom:6px">From <b>${esc(items[0].vendorName)}</b></div>
-    ${items.map(i => `<div class="line">${i.image ? `<img src="${esc(i.image)}" alt="">` : '<img alt="">'}<div class="g"><div style="font-weight:600">${esc(i.name)}</div><div class="mut">${naira(i.price)}</div></div>
+    ${items.map(i => `<div class="line">${i.image ? `<img src="${esc(i.image)}" alt="">` : '<img alt="">'}<div class="g"><div style="font-weight:600">${esc(i.name)}</div><div class="mut">${naira(i.price)}</div><button type="button" class="btn ghost sm" data-rm="${esc(i.id)}" style="margin-top:4px;color:var(--bad)">🗑 Remove</button></div>
       <div class="qty"><button data-d="-1" data-id="${esc(i.id)}">−</button><b>${i.qty}</b><button data-d="1" data-id="${esc(i.id)}">+</button></div></div>`).join('')}
     <div class="seg" style="margin-top:12px"><button data-m="delivery" class="${METHOD === 'delivery' ? 'on' : ''}">Delivery</button><button data-m="pickup" class="${METHOD === 'pickup' ? 'on' : ''}">Pickup</button></div>
     <label>Your name</label><input id="bn" value="${esc(keep.bn ?? b.name ?? '')}">
@@ -320,6 +320,7 @@ async function openCart() {
     const c = cart[btn.dataset.id]; c.qty += Number(btn.dataset.d);
     if (c.qty < 1) delete cart[btn.dataset.id]; saveCart(); openCart();
   });
+  $$('[data-rm]').forEach(btn => btn.onclick = () => { delete cart[btn.dataset.rm]; saveCart(); openCart(); });
   if ($('#loc')) $('#loc').onclick = openAddressSheet;
   if ($('#ustars')) $('#ustars').onchange = e => { USE_STARS = e.target.checked; openCart(); };
   $('#place').onclick = async () => {
